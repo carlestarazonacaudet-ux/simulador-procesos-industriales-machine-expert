@@ -1,7 +1,9 @@
 """Panel de memoria para Machine Expert mediante Modbus TCP."""
 
+import hashlib
 import json
 import math
+import os
 import queue
 import sys
 import tempfile
@@ -9,12 +11,13 @@ import threading
 import time
 import tkinter as tk
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from modbus import Address, LocalMemory, ProtocolError, exchange, parse_address
-from simulation import TankSimulator
+from simulation import TankSimulator, scrollable_content
 from mixer import MixerSimulator
 from conveyor import ConveyorSimulator
 from palletizer import PalletizerSimulator
@@ -22,6 +25,7 @@ from control_panel import ControlPanel
 from help_view import HelpWindow
 from atv320 import ATV320Simulator
 from fanuc import FanucSimulator
+from robot_grip import RobotGripSimulator
 
 DEFAULT_SCAN_MS = 1000
 MAX_SCAN_MS = 2_147_483_647
@@ -64,7 +68,15 @@ class MemoryApp:
     def __init__(self, root, storage=None):
         self.root = root
         program = Path(sys.executable if getattr(sys, "frozen", False) else __file__)
-        self.storage = storage or program.with_name("memorias.json")
+        self.storage = storage if storage is not None else program.with_name("memorias.json")
+        self.storage_fallback = None
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if storage is None and local_appdata:
+            directory = os.path.normcase(str(program.parent.resolve()))
+            installation = hashlib.sha256(directory.encode("utf-8")).hexdigest()[:16]
+            self.storage_fallback = Path(local_appdata) / "MachineExpertPLC" / installation / "memorias.json"
+            if self.storage_fallback.is_file():
+                self.storage = self.storage_fallback
         self.results = queue.Queue()
         self.io_lock = threading.Lock()
         self.local_memory = LocalMemory()
@@ -138,43 +150,44 @@ class MemoryApp:
             selector, values=("Depósito", "Mezcla de tres depósitos", "Cinta transportadora",
                               "Cinta de medición de altura", "Cinta de medición de ancho",
                               "Inspección por cuatro esquinas", "Paletizador cartesiano", "Botonera", "Botonera lite",
-                              "Variador ATV320", "FANUC LR Mate 200iD/7H"),
+                              "Variador ATV320", "FANUC LR Mate 200iD/7H", "Robot de agarre"),
             state="readonly", width=26,
         )
         choice.current(0)
         choice.pack(side="left", padx=8)
-        tank_page = ttk.Frame(simulation)
+        tank_page, tank_content = self.scrollable_simulator(simulation)
         mixer_page = ttk.Frame(simulation)
-        conveyor_page = ttk.Frame(simulation)
-        height_page = ttk.Frame(simulation)
-        tile_page = ttk.Frame(simulation)
-        corner_page = ttk.Frame(simulation)
+        conveyor_page, conveyor_content = self.scrollable_simulator(simulation)
+        height_page, height_content = self.scrollable_simulator(simulation)
+        tile_page, tile_content = self.scrollable_simulator(simulation)
+        corner_page, corner_content = self.scrollable_simulator(simulation)
         pallet_page = ttk.Frame(simulation)
         control_page = ttk.Frame(simulation)
-        lite_page = ttk.Frame(simulation)
-        atv_page = ttk.Frame(simulation)
-        fanuc_page = ttk.Frame(simulation)
+        lite_page, lite_content = self.scrollable_simulator(simulation)
+        atv_page, atv_content = self.scrollable_simulator(simulation)
+        fanuc_page, fanuc_content = self.scrollable_simulator(simulation)
+        grip_page, grip_content = self.scrollable_simulator(simulation)
         self.simulator = TankSimulator(
-            tank_page, self.endpoint, self.exchange_locked, self.save_simulation,
+            tank_content, self.endpoint, self.exchange_locked, self.save_simulation,
             self.compatibility,
         )
         self.mixer = MixerSimulator(
             mixer_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
         )
         self.conveyor = ConveyorSimulator(
-            conveyor_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+            conveyor_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
             self.bind_pulse, self.press_address_pulse, self.write_selector,
         )
         self.height_conveyor = ConveyorSimulator(
-            height_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+            height_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
             self.bind_pulse, self.press_address_pulse, self.write_selector, height_mode=True,
         )
         self.tile_conveyor = ConveyorSimulator(
-            tile_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+            tile_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
             self.bind_pulse, self.press_address_pulse, self.write_selector, tile_mode=True,
         )
         self.corner_conveyor = ConveyorSimulator(
-            corner_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+            corner_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
             self.bind_pulse, self.press_address_pulse, self.write_selector, corner_mode=True,
         )
         self.palletizer = PalletizerSimulator(
@@ -184,33 +197,37 @@ class MemoryApp:
             control_page, self.endpoint, self.exchange_locked, self.save_simulation,
             self.bind_pulse, self.press_address_pulse, self.write_control_sequence, lambda: not self.busy,
         )
-        self.control_panel.make_lite(lite_page, self.bind_pulse)
+        self.control_panel.make_lite(lite_content, self.bind_pulse)
         self.atv320 = ATV320Simulator(
-            atv_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+            atv_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
         )
         self.fanuc = FanucSimulator(
-            fanuc_page, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+            fanuc_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
+        )
+        self.robot_grip = RobotGripSimulator(
+            grip_content, self.endpoint, self.exchange_locked, self.save_simulation, self.compatibility,
         )
         self.profiles = {"simulacion": self.simulator, "mezcla": self.mixer,
                          "cinta": self.conveyor, "cinta_altura": self.height_conveyor,
                          "cinta_ancho": self.tile_conveyor, "cinta_esquinas": self.corner_conveyor,
                          "paletizador": self.palletizer, "botonera": self.control_panel, "atv320": self.atv320,
-                         "fanuc": self.fanuc}
+                         "fanuc": self.fanuc, "robot_agarre": self.robot_grip}
         for simulator in self.profiles.values():
             simulator.start_button.configure(command=lambda simulator=simulator: self.toggle_simulator(simulator))
+        self.control_panel.lite_start_button.configure(
+            command=lambda: self.toggle_simulator(self.control_panel),
+        )
         self.simulation_defaults = {
             key: {name: field.get() for name, field in simulator.fields.items()}
             for key, simulator in self.profiles.items()
         }
         pages = (tank_page, mixer_page, conveyor_page, height_page, tile_page, corner_page, pallet_page,
-                 control_page, lite_page, atv_page, fanuc_page)
+                 control_page, lite_page, atv_page, fanuc_page, grip_page)
         tank_page.pack(fill="both", expand=True)
 
         def resize_for_tab(event=None):
             if tabs.select() == str(simulation):
-                minimum_heights = (500, 500, 590, 625, 625, 680, 665, 665, 310, 660, 650)
-                index = choice.current()
-                root.minsize(680 if index == 8 else 1100, minimum_heights[index])
+                root.minsize(680 if choice.current() == 8 else 850, 300)
             else:
                 root.minsize(850, 500)
 
@@ -468,7 +485,7 @@ class MemoryApp:
         if settings == self.last_session:
             return
         try:
-            self.write_profile(self.storage, settings)
+            self.write_session_profile(settings)
         except OSError as error:
             self.status.set(f"No se pudo guardar el último uso. {error}")
         else:
@@ -492,13 +509,25 @@ class MemoryApp:
             temporary.replace(path)
         finally:
             if temporary is not None:
-                temporary.unlink(missing_ok=True)
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+
+    def write_session_profile(self, settings):
+        try:
+            self.write_profile(self.storage, settings)
+        except OSError:
+            fallback = self.storage_fallback
+            if fallback is None or self.storage == fallback:
+                raise
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            self.write_profile(fallback, settings)
+            self.storage = fallback
 
     def save(self, labels, scan_ms):
         settings = self.profile_settings(labels, scan_ms)
         settings["memoria_local"] = self.local_mode
         try:
-            self.write_profile(self.storage, settings)
+            self.write_session_profile(settings)
         except OSError as error:
             self.status.set(f"No se pudo guardar la configuración. {error}")
             return False
@@ -547,7 +576,7 @@ class MemoryApp:
                 current = self.profile_settings((), self.scan_ms).get("conexion")
                 if current is not None:
                     settings["conexion"] = current
-            self.write_profile(self.storage, {**settings, "memoria_local": self.local_mode})
+            self.write_session_profile({**settings, "memoria_local": self.local_mode})
             self.apply_profile(settings, addresses)
         except (OSError, ValueError) as error:
             messagebox.showerror("Cargar configuración", str(error), parent=self.root)
@@ -828,6 +857,11 @@ class MemoryApp:
                 raise ValueError("Selecciona Activo o Inactivo.")
             return int(text == "Activo")
         return self.number(text, -32768, 65535, "El valor") & 0xFFFF
+
+    @staticmethod
+    def scrollable_simulator(parent):
+        page = ttk.Frame(parent)
+        return page, scrollable_content(page, height=420)
 
     def toggle_simulator(self, simulator):
         running = simulator.cancel is not None

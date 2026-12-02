@@ -10,7 +10,7 @@ from tkinter import ttk
 
 from conveyor import SIGNALS, ConveyorSimulator
 from modbus import ProtocolError
-from simulation import AddressField, check_addresses, configured, nonnegative_number, startup_error
+from simulation import AddressField, check_addresses, configured, nonnegative_number, scrollable_content, startup_error
 
 MODES = ("Encoder", "Palabra de posición", "Bits de posición")
 POSITIONS = ("Recogida", "Estación 1", "Estación 2", "Estación 3", "Pila de palets")
@@ -216,16 +216,7 @@ class PalletizerSimulator:
         self.displays = (None,) * 3
         self.siren_playing = False
         self.status = tk.StringVar(value="Configura el mando y pulsa Iniciar.")
-        self.viewport = tk.Canvas(parent, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=self.viewport.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.viewport.configure(yscrollcommand=scrollbar.set)
-        self.viewport.pack(fill="both", expand=True)
-        body = ttk.Frame(self.viewport, padding=(0, 0, 8, 0))
-        window = self.viewport.create_window(0, 0, window=body, anchor="nw")
-        body.bind("<Configure>", lambda event: self.viewport.configure(scrollregion=self.viewport.bbox("all")))
-        self.viewport.bind("<Configure>", lambda event: self.viewport.itemconfigure(window, width=event.width))
-        parent.winfo_toplevel().bind("<MouseWheel>", self.scroll, add="+")
+        body = scrollable_content(parent, padding=(0, 0, 8, 0))
 
         controls = ttk.Frame(body)
         controls.pack(fill="x")
@@ -336,14 +327,6 @@ class PalletizerSimulator:
         self.diagram.bind("<Configure>", lambda event: self.draw())
         self.show_mode()
         self.draw()
-
-    def scroll(self, event):
-        widget = event.widget
-        while widget is not None:
-            if widget is self.viewport:
-                self.viewport.yview_scroll(-int(event.delta / 120), "units")
-                return "break"
-            widget = widget.master
 
     def field(self, panel, key, label, row, *, default="", namespace=None):
         variable = tk.StringVar(value=default)

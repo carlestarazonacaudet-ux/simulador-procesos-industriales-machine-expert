@@ -9,7 +9,8 @@ from tkinter import ttk
 
 from modbus import Address, ProtocolError, parse_address
 from simulation import (SAMPLE_MS, AddressField, Sensor, Valve, check_addresses, configured,
-                        draw_vessel, nonnegative_number, parse_valve, startup_error)
+                        draw_flow_direction, draw_vessel, nonnegative_number, parse_valve,
+                        scrollable_content, startup_error)
 
 
 @dataclass(frozen=True)
@@ -64,16 +65,7 @@ class MixerSimulator:
         self.published = {}
         self.status = tk.StringVar(value="Los depósitos 1 y 2 descargan en el depósito 3.")
 
-        self.viewport = tk.Canvas(parent, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=self.viewport.yview)
-        self.viewport.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self.viewport.pack(side="left", fill="both", expand=True)
-        content = ttk.Frame(self.viewport)
-        window = self.viewport.create_window(0, 0, window=content, anchor="nw")
-        self.viewport.bind("<Configure>", lambda event: self.viewport.itemconfigure(window, width=event.width))
-        content.bind("<Configure>", lambda event: self.viewport.configure(scrollregion=self.viewport.bbox("all")))
-        parent.winfo_toplevel().bind("<MouseWheel>", self.scroll, add="+")
+        content = scrollable_content(parent, padding=0)
 
         actions = ttk.Frame(content)
         actions.pack(fill="x", pady=(0, 8))
@@ -126,14 +118,6 @@ class MixerSimulator:
         for variable in self.fields.values():
             variable.trace_add("write", lambda *_: self.draw())
         self.draw()
-
-    def scroll(self, event):
-        widget = self.parent.winfo_containing(event.x_root, event.y_root)
-        while widget is not None:
-            if widget is self.viewport:
-                self.viewport.yview_scroll(-int(event.delta / 120), "units")
-                return "break"
-            widget = widget.master
 
     def field(self, card, index, key, title, row, default, column=1, width=13):
         variable = tk.StringVar(value=default)
@@ -440,6 +424,7 @@ class MixerSimulator:
             canvas.create_text((center + middle) / 2, junction - 13,
                                text=f"{self.flows[index]:.2f} L/min", fill="#334b5c")
         total = sum(self.flows[:2])
+        net_flows = (-self.flows[0], -self.flows[1], total - self.flows[2])
         canvas.create_line(middle, junction, middle, target_top, fill=colors[2] if total else inactive,
                            width=6, arrow="last", arrowshape=(10, 13, 5), tags=("tuberia", "mezcla"))
         canvas.create_text(middle + 14, (junction + target_top) / 2, anchor="w",
@@ -452,6 +437,8 @@ class MixerSimulator:
                         vessel_bottom, level, color)
             self.draw_sensors(canvas, index, center - half_width, center + half_width,
                               vessel_top, vessel_bottom, *tank_values[index])
+            draw_flow_direction(canvas, center, (vessel_top + vessel_bottom) / 2, net_flows[index],
+                                half_height=min(24, (vessel_bottom - vessel_top - 16) / 2))
             label_y = top - 10 if index < 2 else height - 12
             canvas.create_text(center, label_y, text=self.names[index].get(), width=half_width * 2,
                                fill="#243746", font=("Segoe UI", 10, "bold"))

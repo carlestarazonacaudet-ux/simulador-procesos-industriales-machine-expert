@@ -8,12 +8,13 @@ from tkinter import ttk
 
 from conveyor import ConveyorSimulator
 from modbus import ProtocolError, parse_address
-from simulation import AddressField, check_addresses, configured, startup_error
+from simulation import AddressField, check_addresses, configured, scrollable_content, startup_error
 
 COLORS = {"Rojo": "#bc372f", "Verde": "#188752", "Amarillo": "#d49c17",
           "Azul": "#2775b9", "Blanco": "#d9e2eb", "Negro": "#344455"}
 LITE_ROW_HEIGHTS = (46, 46, 48)
 LITE_DIAL_CENTER_Y = 18
+PILOT_COUNT = 4
 
 
 class ControlPanel:
@@ -25,6 +26,9 @@ class ControlPanel:
         self.selectors, self.button_widgets, self.images = [], [], []
         self.pot_elements, self.pot_values, self.display_values = [], [], []
         self.lite_buttons, self.lite_selectors, self.lite_pots = [], [], []
+        self.pilot_faces = []
+        self.pilot_states = [None] * PILOT_COUNT
+        self.lite_start_button = None
         self.cancel = None
         self.timer = None
         self.pot_timer = None
@@ -38,16 +42,7 @@ class ControlPanel:
         self.start_button = ttk.Button(bar, text="Iniciar", command=self.toggle)
         self.start_button.pack(side="left")
         ttk.Label(bar, textvariable=self.status, wraplength=920).pack(side="left", padx=10)
-        self.viewport = tk.Canvas(parent, highlightthickness=0, background="#233547")
-        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=self.viewport.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.viewport.configure(yscrollcommand=scrollbar.set)
-        self.viewport.pack(fill="both", expand=True)
-        board = ttk.Frame(self.viewport, padding=(8, 4, 8, 10))
-        panel = self.viewport.create_window(0, 0, window=board, anchor="nw")
-        self.viewport.bind("<Configure>", lambda event: self.viewport.itemconfigure(panel, width=event.width))
-        board.bind("<Configure>", lambda event: self.viewport.configure(scrollregion=self.viewport.bbox("all")))
-        parent.winfo_toplevel().bind("<MouseWheel>", self.scroll, add="+")
+        board = scrollable_content(parent, padding=(8, 4, 8, 10), background="#233547")
         for column in range(12):
             board.columnconfigure(column, weight=1, uniform="front")
         for index in range(4):
@@ -61,9 +56,23 @@ class ControlPanel:
         for index in range(3):
             card = self.card(board, f"Potenciómetro {index + 1}", 3, index * 4, 4)
             self.make_pot(card, index)
+        for index in range(PILOT_COUNT):
+            card = self.card(board, f"Piloto {index + 1}", 4, index * 3, 3)
+            self.make_pilot(card, index)
+            prefix = f"l{index}"
+            fields = (
+                self.field(card, f"{prefix}_bit", "%M", 1),
+                self.field(card, f"{prefix}_simbolo", "Símbolo", 2),
+                self.field(card, f"{prefix}_descripcion", "Descripción", 3),
+                self.field(card, f"{prefix}_color", "Color", 4, "Verde", tuple(COLORS)),
+            )
+            for variable in fields:
+                variable.trace_add("write", lambda *_: self.draw_pilots())
         self.reset_session()
 
     def make_lite(self, parent, bind_pulse):
+        self.lite_start_button = ttk.Button(parent, text="Iniciar", command=self.toggle)
+        self.lite_start_button.pack(anchor="w", pady=(0, 5))
         front = tk.Frame(parent, background="#273a4c", padx=4, pady=5)
         front.pack(anchor="nw")
         buttons, selectors, pots, displays = (tk.Frame(front, background="#273a4c") for _ in range(4))
@@ -106,6 +115,13 @@ class ControlPanel:
             face.bind("<Up>", lambda event, index=index: self.set_lite_pot(index, self.pot_values[index].get() + 1))
             face.bind("<Down>", lambda event, index=index: self.set_lite_pot(index, self.pot_values[index].get() - 1))
             self.configure_pot(index)
+        pilots = tk.Frame(front, background="#273a4c")
+        pilots.grid(row=1, column=0, columnspan=4, sticky="ew", padx=2, pady=(5, 0))
+        for column in range(2):
+            pilots.columnconfigure(column, weight=1, uniform="pilots")
+        for index in range(PILOT_COUNT):
+            self.make_pilot(pilots, index, compact=True)
+        self.draw_pilots()
         ttk.Label(parent, textvariable=self.status, wraplength=575).pack(anchor="w", pady=(5, 0))
         for index in range(4):
             self.draw_button(index)
@@ -128,14 +144,6 @@ class ControlPanel:
         self.change_pot(index, chosen)
         return "break"
 
-    def scroll(self, event):
-        widget = event.widget
-        while widget is not None:
-            if widget is self.viewport:
-                self.viewport.yview_scroll(-int(event.delta / 120), "units")
-                return "break"
-            widget = widget.master
-
     @staticmethod
     def card(board, title, row, column, columns):
         card = ttk.LabelFrame(board, text=title, padding=5)
@@ -155,7 +163,66 @@ class ControlPanel:
             state = "normal"
         editor.grid(row=row, column=1, sticky="ew", pady=1)
         self.editors.append((editor, state))
+        if self.is_address_field(key):
+            editor.bind("<FocusOut>", lambda event: self.normalize_address_field(key))
+            editor.bind("<Return>", lambda event: self.normalize_address_field(key))
         return variable
+
+    @staticmethod
+    def is_address_field(key):
+        return key.endswith(("_direccion", "_bit", "_bit1", "_bit2"))
+
+    def normalize_address_field(self, key):
+        variable = self.fields[key]
+        raw = variable.get().strip().upper()
+        if raw.startswith("M"):
+            raw = f"%{raw}"
+        elif key.startswith(("d", "k")) and raw.isascii() and raw.isdecimal():
+            raw = f"%MW{raw}"
+        if variable.get() != raw:
+            variable.set(raw)
+
+    def make_pilot(self, parent, index, *, compact=False):
+        width = 283 if compact else 170
+        face = tk.Canvas(parent, width=width, height=32, background="#273a4c", highlightthickness=0)
+        if compact:
+            face.grid(row=index // 2, column=index % 2, sticky="new", padx=2, pady=(0, 3))
+        else:
+            face.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        self.pilot_faces.append((index, face))
+        face.bind("<Configure>", lambda event: self.draw_pilot(index, face))
+
+    def draw_pilots(self):
+        for index, face in self.pilot_faces:
+            self.draw_pilot(index, face)
+
+    def draw_pilot(self, index, face):
+        face.delete("all")
+        prefix = f"l{index}"
+        state = self.pilot_states[index]
+        selected = self.fields[f"{prefix}_color"].get()
+        active = "#50ef93" if selected == "Verde" else COLORS.get(selected, "#50ef93")
+        color = active if state else "#71869a" if state is not None else "#384d60"
+        face.create_oval(7, 7, 23, 23, fill=color, outline="#a4b9ca", width=2)
+        raw = self.fields[f"{prefix}_bit"].get().strip().upper()
+        if raw.startswith("M"):
+            raw = f"%{raw}"
+        symbol = self.fields[f"{prefix}_simbolo"].get().strip() or f"Piloto {index + 1}"
+        description = self.fields[f"{prefix}_descripcion"].get().strip()
+        width = max(face.winfo_width(), int(face.cget("width"))) - 36
+        title = face.create_text(30, 6, anchor="nw", fill="#edf6ff", width=width,
+                                 text=f"{symbol}  {raw}".strip())
+        if description:
+            face.create_text(30, face.bbox(title)[3] + 2, anchor="nw", fill="#cae5ec",
+                             width=width, text=description)
+        height = max(32, face.bbox("all")[3] + 6)
+        if height != int(face.cget("height")):
+            face.configure(height=height)
+
+    def set_start_buttons(self, **options):
+        self.start_button.configure(**options)
+        if self.lite_start_button is not None:
+            self.lite_start_button.configure(**options)
 
     def face(self, card, height=46):
         face = tk.Canvas(card, background="#273a4c", height=height, highlightthickness=0)
@@ -169,7 +236,7 @@ class ControlPanel:
         self.button_widgets.append(button)
         self.images.append(None)
         bind_pulse(button, lambda: self.press_button(index))
-        self.field(card, f"{key}_direccion", "M / MW", 1)
+        self.field(card, f"{key}_direccion", "%M / %MW", 1)
         symbol = self.field(card, f"{key}_simbolo", "Símbolo", 2)
         color = self.field(card, f"{key}_color", "Color", 3, ("Verde", "Rojo", "Amarillo", "Azul")[index],
                            tuple(COLORS))
@@ -243,7 +310,7 @@ class ControlPanel:
         screen = tk.Label(card, textvariable=value, background="#132631", foreground="#87f7bf",
                           font=("Consolas", 18, "bold"), height=1, width=6)
         screen.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
-        self.field(card, f"d{index}_direccion", "MW", 1)
+        self.field(card, f"d{index}_direccion", "%MW", 1)
         self.field(card, f"d{index}_simbolo", "Símbolo", 2)
 
     def make_pot(self, card, index):
@@ -256,7 +323,7 @@ class ControlPanel:
                            command=lambda raw: self.change_pot(index, raw))
         slider.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.pot_elements.append((face, slider))
-        for row, suffix, label, default in ((2, "direccion", "MW", ""), (3, "simbolo", "Símbolo", ""),
+        for row, suffix, label, default in ((2, "direccion", "%MW", ""), (3, "simbolo", "Símbolo", ""),
                                             (4, "min", "Mínimo", "0"), (5, "max", "Máximo", "100")):
             variable = self.field(card, f"k{index}_{suffix}", label, row, default)
             if suffix == "simbolo":
@@ -343,6 +410,14 @@ class ControlPanel:
                 if prefix == "k":
                     self.pot_range(fields, index)
                     outputs.append(AddressField(f"{label} {index + 1}", raw, addresses[key]))
+        for index in range(PILOT_COUNT):
+            key = f"l{index}_bit"
+            label = f"Piloto {index + 1}"
+            raw = fields.get(key, "")
+            address = ConveyorSimulator.bit(raw, label)
+            if address is not None and not address.coil:
+                raise ValueError(f"{configured(label, raw)}. Introduce una dirección %M.")
+            addresses[key] = address
         check_addresses(outputs)
         words = [item for item in outputs if item.address is not None
                  and not item.address.coil and item.address.bit is None]
@@ -354,9 +429,13 @@ class ControlPanel:
         for key, value in settings.items():
             if key in self.fields:
                 self.fields[key].set(value)
+                if self.is_address_field(key):
+                    self.normalize_address_field(key)
 
     def reset_session(self):
         self.positions = [0, 0, 1, 1]
+        self.pilot_states = [None] * PILOT_COUNT
+        self.draw_pilots()
         for value in self.display_values:
             value.set("—")
         for index in range(4):
@@ -381,6 +460,9 @@ class ControlPanel:
             self.status.set("Espera a que termine la operación en curso.")
             return
         try:
+            for key in self.fields:
+                if self.is_address_field(key):
+                    self.normalize_address_field(key)
             self.addresses = self.configuration(self.snapshot())
             self.target = self.endpoint() if any(self.addresses.values()) else None
         except ValueError as error:
@@ -392,7 +474,7 @@ class ControlPanel:
         self.cancel = threading.Event()
         cancel = self.cancel
         self.initializing = True
-        self.start_button.configure(text="Pausar", state="disabled")
+        self.set_start_buttons(text="Pausar", state="disabled")
         for editor, _ in self.editors:
             editor.configure(state="disabled")
         operations = []
@@ -411,7 +493,7 @@ class ControlPanel:
                 return
             self.initializing = False
             if success:
-                self.start_button.configure(state="normal")
+                self.set_start_buttons(state="normal")
                 self.status.set("Botonera en marcha.")
                 self.schedule(0)
             else:
@@ -430,7 +512,9 @@ class ControlPanel:
         self.timer = self.pot_timer = None
         self.pending_pots.clear()
         self.initializing = False
-        self.start_button.configure(text="Iniciar", state="normal")
+        self.set_start_buttons(text="Iniciar", state="normal")
+        self.pilot_states = [None] * PILOT_COUNT
+        self.draw_pilots()
         for editor, state in self.editors:
             editor.configure(state=state)
 
@@ -492,10 +576,11 @@ class ControlPanel:
         self.polling = True
         cancel = self.cancel
         addresses = tuple(self.addresses[f"d{index}_direccion"] for index in range(6))
-        threading.Thread(target=self.read_displays, args=(cancel, self.target, addresses), daemon=True).start()
+        addresses += tuple(self.addresses[f"l{index}_bit"] for index in range(PILOT_COUNT))
+        threading.Thread(target=self.read_indicators, args=(cancel, self.target, addresses), daemon=True).start()
         self.parent.after(15, self.poll, cancel)
 
-    def read_displays(self, cancel, endpoint, addresses):
+    def read_indicators(self, cancel, endpoint, addresses):
         values, cache = [], {}
         for address in addresses:
             if address is None or cancel.is_set():
@@ -519,4 +604,6 @@ class ControlPanel:
         if self.cancel is cancel:
             for value, var in zip(result, self.display_values):
                 var.set("—" if value is None else str(value))
+            self.pilot_states = result[len(self.display_values):]
+            self.draw_pilots()
         self.schedule(0 if self.cancel is not cancel else 300)

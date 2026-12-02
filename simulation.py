@@ -12,6 +12,47 @@ from itertools import combinations, product
 from modbus import Address, ProtocolError, parse_address
 
 SAMPLE_MS = 250
+TANK_SENSOR_NUMBERS = range(1, 6)
+
+
+def scrollable_content(parent, *, padding=(0, 0, 6, 0), **canvas_options):
+    frame = ttk.Frame(parent)
+    frame.pack(fill="both", expand=True)
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+    canvas = tk.Canvas(frame, highlightthickness=0, **canvas_options)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    vertical = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+    vertical.grid(row=0, column=1, sticky="ns")
+    horizontal = ttk.Scrollbar(frame, orient="horizontal", command=canvas.xview)
+    horizontal.grid(row=1, column=0, sticky="ew")
+    canvas.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+    content = ttk.Frame(canvas, padding=padding)
+    window = canvas.create_window(0, 0, window=content, anchor="nw")
+
+    def update_region(event):
+        viewport_width = canvas.winfo_width()
+        needed_width = content.winfo_reqwidth()
+        canvas.itemconfigure(window, width=max(viewport_width, needed_width))
+        canvas.configure(scrollregion=(0, 0, max(viewport_width, needed_width), content.winfo_reqheight()))
+        if needed_width > viewport_width:
+            horizontal.grid()
+        else:
+            horizontal.grid_remove()
+            canvas.xview_moveto(0)
+
+    def scroll(event):
+        widget = parent.winfo_containing(event.x_root, event.y_root)
+        while widget is not None:
+            if widget is frame:
+                canvas.yview_scroll(-int(event.delta / 120), "units")
+                return "break"
+            widget = widget.master
+
+    canvas.bind("<Configure>", update_region)
+    content.bind("<Configure>", update_region)
+    parent.winfo_toplevel().bind("<MouseWheel>", scroll, add="+")
+    return content
 
 
 def configured(label, value):
@@ -50,6 +91,17 @@ def check_addresses(first, second=None, *, shared_word=False):
 def startup_error(parent, title, status, error):
     status.set(str(error).replace("\n", " · "))
     messagebox.showerror(f"No se pudo iniciar {title}", str(error), parent=parent)
+
+
+def draw_flow_direction(canvas, x, y, flow, *, half_height=24):
+    if math.isclose(flow, 0, abs_tol=1e-9):
+        canvas.create_line(x - 15, y, x + 15, y, fill="#243746", width=4,
+                           capstyle="round", tags="caudal-neto")
+        return
+    direction = half_height if flow > 0 else -half_height
+    for color, width, shape in (("#f1f5f9", 12, (15, 18, 8)), ("#17496b", 6, (13, 16, 6))):
+        canvas.create_line(x, y + direction, x, y - direction, fill=color, width=width,
+                           arrow="last", arrowshape=shape, tags="caudal-neto")
 
 
 def draw_vessel(canvas, left, top, right, bottom, level, color="#38a1d1"):
@@ -120,12 +172,15 @@ class Tank:
     capacity: float
     inlet: Valve
     outlet: Valve
-    sensors: tuple[Sensor, Sensor]
+    sensors: tuple[Sensor | None, ...]
 
-    def advance(self, volume, openings, seconds):
+    def net_flow(self, openings):
         incoming = openings[0] * self.inlet.max_flow
         outgoing = openings[1] * self.outlet.max_flow
-        return max(0.0, min(self.capacity, volume + (incoming - outgoing) * seconds / 60))
+        return incoming - outgoing
+
+    def advance(self, volume, openings, seconds):
+        return max(0.0, min(self.capacity, volume + self.net_flow(openings) * seconds / 60))
 
 
 class TankSimulator:
@@ -134,6 +189,8 @@ class TankSimulator:
         "entrada_direccion": "", "entrada_min": "0", "entrada_max": "100", "entrada_caudal": "20",
         "salida_direccion": "", "salida_min": "0", "salida_max": "100", "salida_caudal": "20",
         "s1_direccion": "", "s1_nivel": "25", "s2_direccion": "", "s2_nivel": "75",
+        "s3_direccion": "", "s3_nivel": "", "s4_direccion": "", "s4_nivel": "",
+        "s5_direccion": "", "s5_nivel": "",
     }
 
     def __init__(self, parent, endpoint, exchange, save, compatibility):
@@ -149,12 +206,15 @@ class TankSimulator:
         self.cancel = None
         self.in_flight = False
         self.timer = None
+        self.animation_timer = None
+        self.rotor_angles = [0.0, 0.0]
+        self.rotor_centers = ()
         self.results = queue.Queue()
         self.volume = 0.0
         self.openings = None
         self.words = (None, None)
         self.sample_time = None
-        self.confirmed = (None, None)
+        self.confirmed = (None,) * len(TANK_SENSOR_NUMBERS)
         self.status = tk.StringVar(value="Introduce al menos una dirección %MW, por ejemplo %MW100 o 100.")
 
         selector = ttk.Frame(parent)
@@ -183,10 +243,12 @@ class TankSimulator:
 
         sensors = ttk.LabelFrame(controls, text="Sensores de nivel", padding=8)
         sensors.grid(row=2, column=0, sticky="ew")
-        for column, key in enumerate(("s1", "s2"), start=1):
-            ttk.Label(sensors, text=f"Sensor {column}").grid(row=0, column=column, sticky="w", padx=4)
-            self.field(sensors, f"{key}_nivel", "Umbral (L)", 1, column, shared_label=True)
-            self.field(sensors, f"{key}_direccion", "Dirección BOOL (opcional)", 2, column, shared_label=True)
+        ttk.Label(sensors, text="Umbral (L)").grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Label(sensors, text="Dirección BOOL (opcional)").grid(row=0, column=2, sticky="w", padx=4)
+        for index in TANK_SENSOR_NUMBERS:
+            ttk.Label(sensors, text=f"Sensor {index}").grid(row=index, column=0, sticky="w")
+            self.field(sensors, f"s{index}_nivel", None, index, 1, shared_label=True)
+            self.field(sensors, f"s{index}_direccion", None, index, 2, shared_label=True)
 
         display = ttk.Frame(content)
         display.pack(side="left", fill="both", expand=True)
@@ -196,7 +258,8 @@ class TankSimulator:
         ttk.Label(display, textvariable=self.summary, font=("Segoe UI", 13, "bold")).pack(anchor="w")
         ttk.Label(display, textvariable=self.flows).pack(anchor="w", pady=(2, 4))
         ttk.Label(display, textvariable=self.calibration).pack(anchor="w", pady=(0, 4))
-        self.canvas = tk.Canvas(display, background="#f1f5f9", highlightthickness=0, height=230)
+        self.canvas = tk.Canvas(display, background="#f1f5f9", highlightthickness=0,
+                                width=430, height=270)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda event: self.draw())
         ttk.Label(parent, textvariable=self.status, wraplength=980).pack(anchor="w", pady=(6, 0))
@@ -205,7 +268,7 @@ class TankSimulator:
         self.draw()
 
     def field(self, parent, key, title, row, column, shared_label=False):
-        if not shared_label or column == 1:
+        if title is not None and (not shared_label or column == 1):
             ttk.Label(parent, text=title).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=2)
         value = tk.StringVar(value=self.defaults[key])
         editor = ttk.Entry(parent, textvariable=value, width=12)
@@ -246,9 +309,12 @@ class TankSimulator:
         ]
         sensors = []
         sensor_fields = []
-        for index in (1, 2):
-            raw = fields[f"s{index}_direccion"]
-            level = fields[f"s{index}_nivel"]
+        for index in TANK_SENSOR_NUMBERS:
+            raw = fields.get(f"s{index}_direccion", "")
+            level = fields.get(f"s{index}_nivel", "")
+            if not level and not raw:
+                sensors.append(None)
+                continue
             name = f"Sensores de nivel / Sensor {index}"
             threshold = nonnegative_number(level, f"{name} / Umbral (L)")
             if threshold > capacity:
@@ -288,7 +354,7 @@ class TankSimulator:
         self.openings = None
         self.words = (None, None)
         self.sample_time = None
-        self.confirmed = (None, None)
+        self.confirmed = (None,) * len(config.sensors)
         self.cancel = threading.Event()
         self.target = endpoint
         self.start_button.configure(text="Pausar")
@@ -306,10 +372,14 @@ class TankSimulator:
         if self.timer is not None:
             self.parent.after_cancel(self.timer)
             self.timer = None
+        if self.animation_timer is not None:
+            self.parent.after_cancel(self.animation_timer)
+            self.animation_timer = None
         self.start_button.configure(text="Iniciar")
         for editor in self.editors:
             editor.configure(state="normal")
         self.status.set("Simulación en pausa.")
+        self.draw()
 
     def schedule(self, delay=SAMPLE_MS):
         if self.cancel is not None and not self.in_flight and self.timer is None:
@@ -343,7 +413,7 @@ class TankSimulator:
                 readings[index] = None
                 failures.append(f"{name} %MW{valve.address.index}: {error}")
         if failures:
-            self.results.put((volume, tuple(readings), tuple(words), None, (None, None),
+            self.results.put((volume, tuple(readings), tuple(words), None, (None,) * len(config.sensors),
                               "Nivel congelado. " + " ".join(failures)))
             return
 
@@ -355,6 +425,8 @@ class TankSimulator:
             if cancellation.is_set():
                 self.results.put(None)
                 return
+            if sensor is None:
+                continue
             state = int(volume >= sensor.threshold)
             if sensor.address is not None and state != states[index]:
                 try:
@@ -396,10 +468,32 @@ class TankSimulator:
 
         canvas = self.canvas
         canvas.delete("all")
-        width, height = max(270, canvas.winfo_width()), max(160, canvas.winfo_height())
-        left, right, top, bottom = width * 0.25, width * 0.75, 22, height - 23
+        width, height = max(430, canvas.winfo_width()), max(270, canvas.winfo_height())
+        left, right = max(160, width * 0.27), width - max(110, width * 0.24)
+        top, bottom = 43, height - 80
         draw_vessel(canvas, left, top, right, bottom, level)
-        for index in (1, 2):
+        inlet_x, inlet_y = 24, (top + bottom) / 2
+        outlet_x, outlet_y = (left + right) / 2, height - 50
+        entry_x = right - 13
+        self.rotor_centers = ((inlet_x, inlet_y), (outlet_x, outlet_y))
+        pipes = (
+            (inlet_x, inlet_y, inlet_x, 20, entry_x, 20, entry_x, top + 12),
+            (outlet_x, bottom, outlet_x, outlet_y, width - 18, outlet_y),
+        )
+        for index, (center, pipe) in enumerate(zip(self.rotor_centers, pipes)):
+            opening = self.pump_opening(index)
+            canvas.create_line(*pipe, fill="#344b60", width=9, joinstyle="round", capstyle="round")
+            canvas.create_line(*pipe, fill="#38a1d1" if opening else "#a5b6c4", width=4,
+                               joinstyle="round", arrow="last", arrowshape=(9, 10, 4))
+            x, y = center
+            canvas.create_oval(x - 15, y - 15, x + 15, y + 15, fill="#e2edf4",
+                               outline="#344b60", width=3)
+            name = ("Entrada", "Salida")[index]
+            canvas.create_text(x, y + 19, anchor="n", text=f"{name}\n{opening * 100:.1f} %",
+                               justify="center", fill="#243746", tags="rotulo-bomba")
+        self.draw_rotors()
+        labels = {-1: [], 1: []}
+        for index in TANK_SENSOR_NUMBERS:
             try:
                 threshold = nonnegative_number(self.fields[f"s{index}_nivel"].get(), "El umbral")
             except ValueError:
@@ -410,16 +504,57 @@ class TankSimulator:
             active = volume >= threshold
             color = "#167642" if active else "#64748b"
             canvas.create_line(left, y, right, y, dash=(4, 3), fill=color, width=2)
-            side = -1 if index == 1 else 1
+            side = -1 if index % 2 else 1
             edge = left if side < 0 else right
             marker = edge + side * 10
             canvas.create_line(edge, y, marker, y, fill=color)
             canvas.create_oval(marker - 5, y - 5, marker + 5, y + 5,
                                fill=color if active else "#f1f5f9", outline=color, width=2)
             status = "Activo" if active else "Inactivo"
-            canvas.create_text(marker + side * 9, y, anchor="e" if side < 0 else "w",
-                               justify="right" if side < 0 else "left", fill="#243746",
-                               text=f"S{index} · {threshold:g} L\n{status}")
+            labels[side].append((y, marker, color, f"S{index} · {threshold:g} L\n{status}"))
+
+        for side, entries in labels.items():
+            label_y = top - 34
+            for position, (y, marker, color, label) in enumerate(sorted(entries)):
+                last_y = bottom - 34 * (len(entries) - position - 1)
+                label_y = max(label_y + 34, min(y, last_y))
+                canvas.create_line(marker + side * 5, y, marker + side * 12, label_y, fill=color)
+                canvas.create_text(marker + side * 15, label_y, anchor="e" if side < 0 else "w",
+                                   justify="right" if side < 0 else "left", fill="#243746",
+                                   text=label, width=85, tags="rotulo-sensor")
+
+        if self.cancel is not None and self.openings is not None and None not in self.openings:
+            draw_flow_direction(canvas, (left + right) / 2, (top + bottom) / 2,
+                                self.config.net_flow(self.openings))
+        if self.animation_timer is None and any(self.pump_opening(index) for index in range(2)):
+            self.animation_timer = self.parent.after(33, self.animate_pumps)
+
+    def pump_opening(self, index):
+        if self.cancel is None or self.openings is None:
+            return 0.0
+        return self.openings[index] or 0.0
+
+    def draw_rotors(self):
+        self.canvas.delete("rodete")
+        for (x, y), angle in zip(self.rotor_centers, self.rotor_angles):
+            for blade in range(3):
+                phase = angle + blade * math.tau / 3
+                tip_x = x + 10 * math.cos(phase)
+                tip_y = y + 10 * math.sin(phase)
+                self.canvas.create_line(x, y, tip_x, tip_y, width=4, capstyle="round",
+                                        fill="#21688f", tags="rodete")
+            self.canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill="#344b60",
+                                    outline="", tags="rodete")
+
+    def animate_pumps(self):
+        self.animation_timer = None
+        openings = [self.pump_opening(index) for index in range(2)]
+        if not any(openings):
+            return
+        for index, opening in enumerate(openings):
+            self.rotor_angles[index] = (self.rotor_angles[index] + math.tau * 0.066 * opening) % math.tau
+        self.draw_rotors()
+        self.animation_timer = self.parent.after(33, self.animate_pumps)
 
     def draw_openings(self):
         flows = []

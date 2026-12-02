@@ -4,7 +4,6 @@ Aplicación de escritorio en español para leer y escribir palabras y bits por M
 
 <img width="1364" height="878" alt="Captura de pantalla 2026-11-25 132029" src="https://github.com/user-attachments/assets/f6663410-7799-49a7-8b3a-77ddaf34061f" />
 
-
 ## Primeros pasos
 
 1. Abre **Conexión Modbus…**, introduce la IP o el nombre del servidor, el puerto y el ID de unidad, y pulsa **Aplicar**.
@@ -16,7 +15,7 @@ Abre esta guía con **Ayuda** o con **F1**. Selecciona un tema en **Contenido** 
 
 ## Abrir la aplicación
 
-En Windows de 64 bits, abre `MachineExpertPLC.exe` directamente. El ejecutable usa el archivo `memorias.json` de su misma carpeta. Si lo mueves a otra carpeta y quieres conservar la configuración, copia también ese archivo.
+En Windows de 64 bits, abre `MachineExpertPLC.exe` directamente. El ejecutable usa el archivo `memorias.json` junto al programa. Si Windows impide guardarlo allí, la aplicación conserva la configuración en `%LOCALAPPDATA%\MachineExpertPLC`, en una subcarpeta asociada a la ubicación del programa. Para trasladar la configuración a otra carpeta, puedes exportarla con **Guardar como…** e importarla allí.
 
 La chincheta **Fijar ventana** mantiene la aplicación por encima de las demás ventanas. Vuelve a pulsarla para desactivar esta opción.
 
@@ -35,6 +34,7 @@ python app.py
 Abre **Conexión Modbus…**, al lado de **Guardar como…**, para editar el servidor, el puerto y el ID de unidad. La conexión inicial es `127.0.0.1:502`, con ID `255`. Para un PLC remoto, introduce la IP del PLC. La dirección `127.0.0.1` apunta al ordenador donde se ejecuta la aplicación.
 
 ## Leer y escribir
+
 <img width="1098" height="691" alt="Captura de pantalla 2026-11-25 132600" src="https://github.com/user-attachments/assets/d529b23f-970a-49b9-a360-975cb10bc5c5" />
 
 El signo `%` inicial es opcional. Por ejemplo, `%M1` y `M1` son equivalentes, igual que `%MW2` y `MW2` o `%MX200.0` y `MX200.0`.
@@ -45,7 +45,7 @@ El signo `%` inicial es opcional. Por ejemplo, `%M1` y `M1` son equivalentes, ig
 | `%MX201.0` o `%MW100.8` | Bit 8 de la palabra 100 | 0 o 1 |
 | `%M10` | Bobina 10 de un servidor que publique ese mapa | 0 o 1 |
 
-Introduce una dirección y pulsa **Añadir y guardar**. La lista se recupera al abrir el programa y se guarda en `memorias.json`, junto a `app.py`. **Quitar** elimina la dirección de la lista. Los valores se consultan en el PLC y no se guardan en el archivo.
+Introduce una dirección y pulsa **Añadir y guardar**. La lista se guarda en `memorias.json` y se recupera al abrir el programa. **Quitar** elimina la dirección de la lista. Los valores se consultan en el PLC y no se guardan en el archivo.
 
 Escribe el nombre de la variable en **Símbolo** y su explicación en **Descripción**, al extremo derecho de la tabla. Usa la barra horizontal para llegar a esa columna si la ventana es estrecha. Los campos se guardan junto a la dirección al pulsar **Enter** o salir del campo. Usa **↑** y **↓**, delante de la dirección, para cambiar el orden de las filas. El orden se guarda automáticamente.
 
@@ -58,20 +58,26 @@ El escaneo actualiza todas las direcciones guardadas cada **1000 ms** de forma p
 La confirmación indica que el servidor aceptó la orden. El escaneo comprueba el valor efectivo en la siguiente lectura.
 
 ## Simulación de depósito
+
 <img width="1364" height="677" alt="Captura de pantalla 2026-11-25 132630" src="https://github.com/user-attachments/assets/69176074-5329-4f94-a95f-36badae57389" />
 
 Abre **Simulación**, elige **Depósito** y configura la capacidad en litros. Para las válvulas puedes introducir `%MW100` o solo `100`. Basta con asignar una de las dos direcciones. La válvula sin dirección se mantiene cerrada. Indica el rango de mando y el caudal máximo en L/min. La pantalla muestra la escala de 0, 50 y 100 %, el valor leído y la apertura resultante. Por ejemplo, con rango 0–1000 y caudal máximo de 40 L/min, un valor de 250 abre la válvula al 25 % y solicita 10 L/min.
 
-Cada sensor tiene un umbral en litros. La etiqueta, el indicador y la línea del umbral aparecen a esa altura en el gráfico. El sensor se activa cuando el volumen alcanza o supera el umbral. Para publicar su estado por Modbus, asigna una dirección booleana como `%MX200.0`. Si queda vacía, el sensor funciona solo en el gráfico.
+Puedes configurar hasta cinco sensores de nivel, cada uno con su propio umbral en litros. El indicador y la línea marcan esa altura en el gráfico. El sensor se activa cuando el volumen alcanza o supera el umbral. Para publicar su estado por Modbus, asigna una dirección booleana como `%MX200.0`. Con solo el umbral, el sensor funciona en el gráfico. Si dejas ambos campos vacíos, queda deshabilitado.
 
 Pulsa **Iniciar** para guardar los parámetros y simular. El depósito comienza vacío al abrir la aplicación. Su volumen cambia según el balance entre los caudales de entrada y salida, con límites de cero y la capacidad configurada. **Pausar** conserva el volumen durante la sesión y deja de actualizar las salidas de sensores. Si falla la lectura de las válvulas, el volumen queda congelado hasta que se recupere la comunicación.
 
+La bomba de la izquierda lleva el agua a la parte superior derecha y la inferior la extrae por el fondo. Debajo de cada bomba se muestra su velocidad como porcentaje de apertura. El rodete acelera al aumentar la apertura y se detiene al 0 %. La flecha central apunta hacia arriba si entra más caudal del que sale y hacia abajo si sale más del que entra. Una raya indica que los caudales están equilibrados.
+
 ## Mezcla de tres depósitos
+
 <img width="1354" height="1072" alt="image" src="https://github.com/user-attachments/assets/55eda9c7-c757-48a9-bb6a-f7a0438edd15" />
 
 En **Simulación**, selecciona **Mezcla de tres depósitos**. Introduce el nombre, la capacidad y el volumen inicial de cada depósito. Configura el caudal máximo de cada origen. Si asignas una palabra `%MW`, el origen utiliza su rango mínimo y máximo para calcular la apertura. Si dejas la dirección vacía, ese origen descarga al caudal máximo mientras tenga líquido y quede espacio en la mezcla.
 
 El tercer depósito recibe la suma de los caudales que salen de los dos orígenes. Si uno se vacía, solo aporta el otro. Si la mezcla se llena, la transferencia se detiene y el líquido restante se conserva en los orígenes. El gráfico muestra el nivel de cada depósito y dos tuberías que se unen antes de entrar en la mezcla. Cada tramo se colorea cuando transporta líquido y muestra su caudal.
+
+Dentro de cada depósito, una flecha indica si su nivel sube o baja según los caudales efectivos. Una raya indica que el nivel se mantiene.
 
 Los nombres y parámetros se guardan al pulsar **Iniciar**. **Pausar** conserva los volúmenes durante la sesión y **Restablecer volúmenes** recupera los valores iniciales con la simulación en pausa.
 
@@ -107,6 +113,7 @@ En **Pulsadores de la cinta** puedes asignar un bit y un símbolo a **Marcha**, 
 El **Selector** admite un bit y un símbolo por posición. Usa el desplegable o pulsa el dibujo para cambiar de posición. Al elegir una posición, primero desactiva el bit de la otra y después activa el de la seleccionada. La aguja indica la posición confirmada. Los dos bits deben ser distintos. Las direcciones y los símbolos se guardan con la configuración.
 
 ## Cinta de medición de altura
+
 <img width="1354" height="1117" alt="image" src="https://github.com/user-attachments/assets/2ae75282-94b3-4a0f-b52b-507cfedc7f99" />
 
 En **Simulación**, elige **Cinta de medición de altura**. Asigna un bit a **Marcha adelante** y otro a **Marcha atrás**. La cinta se mueve cuando hay un solo mando activo. Puedes alimentar piezas metálicas bajas, nominales, altas o aleatorias, en lote o en continuo.
@@ -130,7 +137,6 @@ En **Proceso**, elige cómo generar las alturas:
 
 <img width="1363" height="1117" alt="image" src="https://github.com/user-attachments/assets/e6584e3f-1366-4d17-a7b0-d335cdeddebe" />
 
-
 En **Simulación**, elige **Cinta de medición de ancho** para ver desde arriba una cinta de azulejos cuadrados. Los dos sensores difusos enfrentados apuntan a los bordes del azulejo en el centro de la cinta. El gráfico muestra ambos haces, el ancho, la clasificación, el voltaje y la palabra resultante.
 
 Configura los mismos parámetros que en la cinta de altura, usando anchos en milímetros. Se usan los dos bits de marcha, la misma escala configurable de 0–10 V a `%MW`, los métodos del proceso y **Calcular variabilidad**. El nuevo simulador guarda su configuración por separado e incluye avisos, pulsadores y seis displays.
@@ -148,7 +154,6 @@ El simulador calcula los anchos izquierdo y derecho, los largos superior e infer
 ## Paletizador cartesiano
 
 <img width="1354" height="1143" alt="image" src="https://github.com/user-attachments/assets/535e7ddc-7d7f-4116-ac20-9f9b48cbba0d" />
-
 
 Los bits **Cinta adelante** y **Cinta atrás** controlan la cinta. Avanza hasta que la caja llegue al tope, invierte la marcha para alinearla con **Sensor de caja centrada** y para la cinta. Baja el brazo y activa **Mando de vacío** para recoger. Mantén el vacío durante el traslado y desactívalo con el brazo abajo y la carga apoyada. Si lo desactivas con carga en el aire o sin apoyo compatible, el elemento se rompe y aumenta el contador de roturas.
 
@@ -168,15 +173,15 @@ Los pilotos del gráfico muestran **Inicial**, **Estación 1**, **Estación 2**,
 
 <img width="1357" height="1067" alt="image" src="https://github.com/user-attachments/assets/457bccf2-2384-4c67-be79-cfaf613a70bd" />
 
-
 En **Simulación**, elige **Botonera**. Los ajustes aparecen debajo de cada elemento del frontal. Pulsa **Iniciar** para aplicar los estados iniciales y comunicar con el PLC.
 
 - Los cuatro **pulsadores** tienen color, símbolo, dirección y estado de reposo. Admiten un bit de memoria o una palabra `%MW` completa para escribir 0 o 1. Mientras se pulsan, invierten el estado. Al soltarlos, vuelven al estado de reposo.
 - Los **selectores** cambian al hacer clic sobre el mando. Los dos primeros tienen izquierda y derecha. Los otros dos también tienen centro, que pone ambos bits a cero. Configura dos bits y un símbolo por posición.
 - Los seis **displays** leen una palabra `%MW` cada uno y admiten un símbolo.
 - Los tres **potenciómetros** tienen rango entero configurable y escriben su valor en una palabra `%MW`. El deslizador está debajo del mando.
+- Los cuatro **pilotos** leen una dirección `%M` cada uno. Puedes configurar el símbolo, la descripción y el color de encendido de cada piloto. Las direcciones se pueden escribir con o sin `%`. La botonera muestra el prefijo al confirmar el campo.
 
-**Botonera lite** usa las direcciones, símbolos, rangos y estados de **Botonera** sin mostrar los campos de configuración. El frontal compacto agrupa los pulsadores cuadrados, los selectores y potenciómetros estrechos y los seis displays en dos columnas. Pulsa los iconos para usar los pulsadores y selectores, y gira los potenciómetros arrastrando su mando. Si estaba en pausa, al abrir Lite se activa con la configuración actual. Puedes volver a **Botonera** sin reiniciar los mandos.
+**Botonera lite** usa las direcciones, símbolos, rangos y estados de **Botonera** sin mostrar los campos de configuración. El frontal compacto incluye los mismos cuatro pilotos y el botón **Iniciar/Pausar**. Pulsa los iconos para usar los pulsadores y selectores, y gira los potenciómetros arrastrando su mando. Si estaba en pausa, al abrir Lite se activa con la configuración actual. Puedes volver a **Botonera** sin reiniciar los mandos.
 
 <img width="1363" height="378" alt="image" src="https://github.com/user-attachments/assets/c5ef8909-a599-4301-9f3a-3e23423baa24" />
 
@@ -185,7 +190,6 @@ En los M241, M251 y M262, usa `%MX` o `%MWn.bit` para acceder a bits de memoria 
 ## Variador ATV320
 
 <img width="1367" height="963" alt="image" src="https://github.com/user-attachments/assets/14ff75b0-0551-44dd-a3e1-3b6462f14b15" />
-
 
 En **Simulación → Variador ATV320**, selecciona **Prueba local** e inicia el simulador para mover las botellas con **Adelante**, **Atrás** y **Paro**. Ajusta el potenciómetro en Hz durante la marcha y prueba las casillas **LI3 / PS2** y **LI4 / PS4**. El frontal muestra las cuatro entradas digitales utilizadas, la fuente de la consigna, el objetivo limitado y la frecuencia de salida. La cinta cambia de velocidad con la rampa y sólo invierte el sentido después de pasar por cero.
 
@@ -229,6 +233,37 @@ Para mandarlo desde **Memorias**, activa **Memoria local** y elige **Origen → 
 Las consignas y posiciones actuales usan enteros con signo en décimas de grado. Por ejemplo, escribe `-450` para pedir −45°. Las palabras de posición actual y los bits de estado son opcionales. **Movimiento terminado** permanece activo hasta la siguiente orden o el paro. Si un objetivo sale de los límites, se rechaza y se activa **Consigna fuera de rango** hasta aceptar una consigna válida o reiniciar el simulador.
 
 El brazo se representa con una proyección esquemática. Los ángulos están centrados en el recorrido de cada eje de la simulación y la trayectoria se interpola en coordenadas articulares. El mapa de bits y palabras corresponde a esta aplicación. [Ficha del FANUC LR Mate 200iD/7H](https://www.fanuc.eu/eu-en/product/robot/lr-mate-200id7h)
+
+## Robot de agarre
+
+En **Simulación → Robot de agarre**, elige **Pinza** para recoger una caja o **Placa de ventosas** para recoger hasta dos cajas contiguas. Pulsa **Iniciar** y arranca la cinta de entrada. La cinta alimenta ambos carriles y acumula las cajas en la zona de **Recogida**.
+
+Haz clic en la casilla de recogida para situar la herramienta. Con la placa de ventosas, selecciona el carril izquierdo para cubrir los dos. Pulsa **Bajar → Agarrar → Subir**. Selecciona una casilla del **Palet** o de la zona de **Carga** de la cinta de salida y pulsa **Bajar → Soltar**. La vista 3D muestra cómo se articula el brazo y cómo viajan las cajas sujetas. En el palet caben cuatro cajas por pila. Para soltar dos cajas juntas, sus apoyos deben estar a la misma altura. La cinta de salida retira las cajas que llegan al final.
+
+Para programar un ciclo, sitúa el robot sobre la zona de recogida y pulsa **Grabar agarre**. Después sitúalo sobre el palet o la zona de carga y pulsa **Grabar destino**. Se guardan las dos casillas. Durante el ciclo el brazo ajusta la altura a las cajas y a sus apoyos. Usa **Probar ciclo** desde la propia célula o cambia el bit **Iniciar ciclo** de 0 a 1. Cada flanco ejecuta un ciclo completo. Si falta una posición válida, no hay cajas a la altura de recogida o no se puede depositar la carga, se indica un fallo. Al iniciar otro ciclo se actualizan los estados de resultado.
+
+| Campo | Sentido | Comportamiento | Dirección de ejemplo |
+| --- | --- | --- | --- |
+| Marcha entrada | Lectura | 1 alimenta la cinta de entrada | `%M20` |
+| Sensor entrada | Escritura | 1 si hay una caja en algún carril de recogida | `%M21` |
+| Marcha salida | Lectura | 1 mueve la cinta de salida | `%M22` |
+| Sensor salida | Escritura | 1 mientras una caja ocupa la zona del sensor de salida | `%M23` |
+| Iniciar ciclo ↑ | Lectura | Un flanco de 0 a 1 solicita un ciclo con las posiciones grabadas | `%M24` |
+| Ciclo ocupado | Escritura | 1 durante el ciclo automático | `%M25` |
+| Ciclo terminado | Escritura | 1 al completar el ciclo | `%M26` |
+| Fallo de ciclo | Escritura | 1 cuando el ciclo falla o no puede empezar | `%M27` |
+| Subir ↑ | Lectura | Eleva la herramienta a la altura de traslado | `%M28` |
+| Bajar ↑ | Lectura | Baja la herramienta hasta la caja o su apoyo | `%M29` |
+| Agarrar ↑ | Lectura | Recoge las cajas en contacto con la herramienta | `%M30` |
+| Soltar ↑ | Lectura | Deposita las cajas sobre un apoyo válido | `%M31` |
+| Mover jog ↑ | Lectura | Ejecuta el movimiento a las coordenadas indicadas | `%M32` |
+| Jog X | Lectura | Columna de 1 a 8. Con la placa, de 1 a 7 | `%MW110` |
+| Jog Y | Lectura | Fila de 1 a 4 | `%MW111` |
+| Jog Z | Lectura | Altura de 0 a 6 niveles. Si el campo queda sin dirección, se usa 6 | `%MW112` |
+
+Para mover por jog desde el PLC, escribe las coordenadas en las palabras y después da un flanco de 0 a 1 en **Mover jog**. El brazo sube a la altura de traslado antes de cambiar de fila o columna y ajusta Z al llegar. La pantalla muestra sus coordenadas. También puedes introducir X, Y y Z en pantalla y pulsar **Mover jog**. Los mandos manuales por bit necesitan flancos separados y se ignoran durante un movimiento o un ciclo automático.
+
+Asigna bits distintos. Puedes usar **Memoria local** y activar los bits de marcha desde **Memorias**, o usar un PLC por Modbus TCP. Si dejas un campo de marcha vacío, puedes arrancar y parar esa cinta desde la célula. Si un sensor queda sin dirección, su indicador sigue funcionando en pantalla. **Pausar** conserva la escena y detiene el intercambio de señales. **Reiniciar célula** retira todas las cajas y devuelve la herramienta a la posición inicial.
 
 ## Resolver problemas
 
