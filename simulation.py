@@ -2,17 +2,24 @@
 
 import math
 import queue
+import re
 import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass
-from tkinter import messagebox, ttk
+from tkinter import colorchooser, messagebox, ttk
 from itertools import combinations, product
 
 from modbus import Address, ProtocolError, parse_address
 
 SAMPLE_MS = 250
 TANK_SENSOR_NUMBERS = range(1, 6)
+DEFAULT_TANK_COLOR = "#38a1d1"
+TANK_COMMANDS = (
+    ("agitador_horario", "Agitador horario"),
+    ("agitador_antihorario", "Agitador antihorario"),
+    ("aire_direccion", "Electroválvula de aire"),
+)
 
 
 def scrollable_content(parent, *, padding=(0, 0, 6, 0), **canvas_options):
@@ -104,12 +111,77 @@ def draw_flow_direction(canvas, x, y, flow, *, half_height=24):
                            arrow="last", arrowshape=shape, tags="caudal-neto")
 
 
-def draw_vessel(canvas, left, top, right, bottom, level, color="#38a1d1"):
+def draw_vessel(canvas, left, top, right, bottom, level, color=DEFAULT_TANK_COLOR):
     canvas.create_rectangle(left, top, right, bottom, fill="#ffffff", outline="")
     if level:
         waterline = bottom - level * (bottom - top)
         canvas.create_rectangle(left, waterline, right, bottom, fill=color, outline="")
     canvas.create_rectangle(left, top, right, bottom, outline="#29485c", width=2)
+
+
+def vessel_color(raw, default):
+    return raw if re.fullmatch(r"#[0-9a-fA-F]{6}", raw) else default
+
+
+def vessel_color_picker(parent, default):
+    frame = ttk.Frame(parent)
+    value = tk.StringVar(value=default)
+    swatch = tk.Canvas(frame, width=19, height=13, bg=default, highlightthickness=1,
+                       highlightbackground="#64748b")
+    swatch.pack(side="left", padx=(0, 6))
+
+    def choose():
+        _, selected = colorchooser.askcolor(vessel_color(value.get(), default),
+                                            title="Color del depósito", parent=frame)
+        if selected:
+            value.set(selected)
+
+    button = ttk.Button(frame, text="Elegir color…", command=choose)
+    button.pack(side="left")
+    value.trace_add("write", lambda *_: swatch.configure(bg=vessel_color(value.get(), default)))
+    return frame, value, button
+
+
+def agitator_direction(states):
+    clockwise, counterclockwise, _ = states
+    if clockwise is None or counterclockwise is None:
+        return 0
+    return int(clockwise) - int(counterclockwise)
+
+
+def draw_agitator_blades(canvas, x, y, angle, direction, tag, radius=24):
+    color = "#8b430d" if direction else "#344b60"
+    for blade in range(3):
+        phase = angle + blade * math.tau / 3
+        tip_x = x + radius * math.cos(phase)
+        tip_y = y + radius * 0.46 * math.sin(phase)
+        canvas.create_line(x, y, tip_x, tip_y, fill=color, width=7, capstyle="round", tags=tag)
+    canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#e2edf4", outline=color, tags=tag)
+
+
+def draw_air_bubbles(canvas, outlets, y, phase, tag):
+    for index, outlet in enumerate(outlets):
+        for bubble in range(4):
+            rise = (phase + bubble * 8 + index * 4) % 32
+            x = outlet + 5 * math.sin(rise / 5 + index)
+            center_y = y - 3 - rise
+            radius = 2 + rise / 25
+            canvas.create_oval(x - radius, center_y - radius, x + radius, center_y + radius,
+                               outline="#08676c", fill="#d7f9fa", tags=tag)
+
+
+def optional_address(name, raw, *, boolean):
+    if not raw:
+        return None
+    value = f"%MW{raw}" if not boolean and raw.isascii() and raw.isdecimal() else raw
+    try:
+        address = parse_address(value)
+    except ValueError as error:
+        raise ValueError(f"{configured(name, raw)}. {error}") from None
+    if boolean != (address.coil or address.bit is not None):
+        expected = "una dirección booleana" if boolean else "una palabra %MW completa"
+        raise ValueError(f"{configured(name, raw)}. Se requiere {expected}.")
+    return address
 
 
 @dataclass(frozen=True)
@@ -173,6 +245,8 @@ class Tank:
     inlet: Valve
     outlet: Valve
     sensors: tuple[Sensor | None, ...]
+    commands: tuple[Address | None, ...] = (None, None, None)
+    volume_output: Address | None = None
 
     def net_flow(self, openings):
         incoming = openings[0] * self.inlet.max_flow
@@ -191,6 +265,7 @@ class TankSimulator:
         "s1_direccion": "", "s1_nivel": "25", "s2_direccion": "", "s2_nivel": "75",
         "s3_direccion": "", "s3_nivel": "", "s4_direccion": "", "s4_nivel": "",
         "s5_direccion": "", "s5_nivel": "",
+        "agitador_horario": "", "agitador_antihorario": "", "aire_direccion": "", "volumen_mw": "",
     }
 
     def __init__(self, parent, endpoint, exchange, save, compatibility):
@@ -209,13 +284,16 @@ class TankSimulator:
         self.animation_timer = None
         self.rotor_angles = [0.0, 0.0]
         self.rotor_centers = ()
+        self.command_states = (False, False, False)
+        self.agitator_angle = 0.0
+        self.air_phase = 0.0
         self.results = queue.Queue()
         self.volume = 0.0
         self.openings = None
         self.words = (None, None)
         self.sample_time = None
         self.confirmed = (None,) * len(TANK_SENSOR_NUMBERS)
-        self.status = tk.StringVar(value="Introduce al menos una dirección %MW, por ejemplo %MW100 o 100.")
+        self.status = tk.StringVar(value="Configura al menos una dirección Modbus.")
 
         selector = ttk.Frame(parent)
         selector.pack(fill="x", pady=(0, 8))
@@ -226,7 +304,12 @@ class TankSimulator:
         content.pack(fill="both", expand=True)
         controls = ttk.Frame(content)
         controls.pack(side="left", anchor="n", padx=(0, 14))
-        self.field(controls, "capacidad", "Capacidad (L)", 0, 0)
+        tank_settings = ttk.Frame(controls)
+        tank_settings.grid(row=0, column=0, sticky="w")
+        self.field(tank_settings, "capacidad", "Capacidad (L)", 0, 0)
+        color_picker, self.fields["color"], color_button = vessel_color_picker(tank_settings, DEFAULT_TANK_COLOR)
+        color_picker.grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        self.editors.append(color_button)
 
         valves = ttk.LabelFrame(controls, text="Válvulas", padding=8)
         valves.grid(row=1, column=0, sticky="ew", pady=(8, 6))
@@ -249,6 +332,12 @@ class TankSimulator:
             ttk.Label(sensors, text=f"Sensor {index}").grid(row=index, column=0, sticky="w")
             self.field(sensors, f"s{index}_nivel", None, index, 1, shared_label=True)
             self.field(sensors, f"s{index}_direccion", None, index, 2, shared_label=True)
+
+        accessories = ttk.LabelFrame(controls, text="Agitación, aire y volumen", padding=8)
+        accessories.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        for row, (key, title) in enumerate(TANK_COMMANDS):
+            self.field(accessories, key, f"{title} (BOOL)", row, 0)
+        self.field(accessories, "volumen_mw", "Volumen actual → %MW", 3, 0)
 
         display = ttk.Frame(content)
         display.pack(side="left", fill="both", expand=True)
@@ -289,7 +378,8 @@ class TankSimulator:
         self.volume = 0.0
         self.openings = None
         self.words = (None, None)
-        self.status.set("Introduce al menos una dirección %MW, por ejemplo %MW100 o 100.")
+        self.command_states = (False, False, False)
+        self.status.set("Configura al menos una dirección Modbus.")
         self.draw()
 
     def configuration(self, fields):
@@ -301,8 +391,6 @@ class TankSimulator:
                         fields[f"{key}_caudal"], f"Válvulas / {key.capitalize()}")
             for key in ("entrada", "salida")
         ]
-        if all(valve.address is None for valve in valves):
-            raise ValueError("Válvulas / Entrada y salida: ambas direcciones están vacías. Introduce al menos una palabra %MW.")
         valve_fields = [
             AddressField(f"Válvulas / {key.capitalize()} / Dirección", fields[f"{key}_direccion"], valve.address)
             for key, valve in zip(("entrada", "salida"), valves)
@@ -320,18 +408,25 @@ class TankSimulator:
             if threshold > capacity:
                 raise ValueError(f"{name}: {configured('Umbral (L)', level)} supera la capacidad de {capacity:g} L. "
                                  f"{configured('Bit', raw)}.")
-            try:
-                address = parse_address(raw) if raw else None
-            except ValueError as error:
-                raise ValueError(f"{configured(f'{name} / Bit', raw)}. {error}") from None
-            if address is not None and not address.coil:
-                if address.bit is None:
-                    raise ValueError(f"{configured(f'{name} / Bit', raw)}. Se requiere una dirección booleana.")
+            address = optional_address(f"{name} / Bit", raw, boolean=True)
             sensors.append(Sensor(threshold, address))
             sensor_fields.append(AddressField(f"{name} / Bit", raw, address))
-        check_addresses(sensor_fields)
-        check_addresses(sensor_fields, valve_fields, shared_word=True)
-        return Tank(capacity, *valves, tuple(sensors))
+        command_fields = []
+        for key, name in TANK_COMMANDS:
+            raw = fields.get(key, "")
+            command_fields.append(AddressField(name, raw, optional_address(name, raw, boolean=True)))
+        raw = fields.get("volumen_mw", "")
+        output = optional_address("Volumen actual", raw, boolean=False)
+        if output is not None and capacity > 65535:
+            raise ValueError("Volumen actual: la capacidad máxima con salida %MW es de 65535 L.")
+        word_fields = [*valve_fields, AddressField("Volumen actual", raw, output)]
+        bit_fields = [*sensor_fields, *command_fields]
+        check_addresses(bit_fields)
+        check_addresses(word_fields)
+        check_addresses(bit_fields, word_fields, shared_word=True)
+        if not any(field.address is not None for field in (*word_fields, *bit_fields)):
+            raise ValueError("Configura al menos una dirección Modbus.")
+        return Tank(capacity, *valves, tuple(sensors), tuple(field.address for field in command_fields), output)
 
     def toggle(self):
         if self.cancel is not None:
@@ -354,6 +449,7 @@ class TankSimulator:
         self.openings = None
         self.words = (None, None)
         self.sample_time = None
+        self.command_states = (False, False, False)
         self.confirmed = (None,) * len(config.sensors)
         self.cancel = threading.Event()
         self.target = endpoint
@@ -412,14 +508,27 @@ class TankSimulator:
             except errors as error:
                 readings[index] = None
                 failures.append(f"{name} %MW{valve.address.index}: {error}")
-        if failures:
-            self.results.put((volume, tuple(readings), tuple(words), None, (None,) * len(config.sensors),
-                              "Nivel congelado. " + " ".join(failures)))
-            return
-
-        now = time.monotonic()
-        if old_time is not None:
+        now = None if failures else time.monotonic()
+        if now is not None and old_time is not None:
             volume = config.advance(volume, openings, now - old_time)
+        if now is None:
+            failures.insert(0, "Nivel congelado.")
+        commands = [False, False, False]
+        for index, ((_, name), address) in enumerate(zip(TANK_COMMANDS, config.commands)):
+            if cancellation.is_set():
+                self.results.put(None)
+                return
+            if address is not None:
+                try:
+                    commands[index] = bool(self.exchange(*endpoint, address, cancelled=cancellation))
+                except errors as error:
+                    commands[index] = None
+                    failures.append(f"{name}: {error}")
+        if config.volume_output is not None and not cancellation.is_set():
+            try:
+                self.exchange(*endpoint, config.volume_output, int(volume + 0.5), cancelled=cancellation)
+            except errors as error:
+                failures.append(f"Volumen actual: {error}")
         states = list(confirmed)
         for index, sensor in enumerate(config.sensors):
             if cancellation.is_set():
@@ -435,7 +544,8 @@ class TankSimulator:
                 except errors as error:
                     states[index] = None
                     failures.append(f"Sensor {index + 1}: {error}")
-        self.results.put((volume, tuple(readings), tuple(words), now, tuple(states), " ".join(failures)))
+        self.results.put((volume, tuple(readings), tuple(words), now, tuple(states), tuple(commands),
+                          " ".join(failures)))
 
     def poll(self, cancellation):
         try:
@@ -445,7 +555,8 @@ class TankSimulator:
             return
         self.in_flight = False
         if self.cancel is cancellation and result is not None:
-            self.volume, self.openings, self.words, self.sample_time, self.confirmed, error = result
+            (self.volume, self.openings, self.words, self.sample_time, self.confirmed,
+             self.command_states, error) = result
             self.status.set(error or "Simulación en marcha.")
             self.draw()
         self.schedule(0 if self.cancel is not cancellation else SAMPLE_MS)
@@ -471,7 +582,8 @@ class TankSimulator:
         width, height = max(430, canvas.winfo_width()), max(270, canvas.winfo_height())
         left, right = max(160, width * 0.27), width - max(110, width * 0.24)
         top, bottom = 43, height - 80
-        draw_vessel(canvas, left, top, right, bottom, level)
+        color = vessel_color(self.fields["color"].get(), DEFAULT_TANK_COLOR)
+        draw_vessel(canvas, left, top, right, bottom, level, color)
         inlet_x, inlet_y = 24, (top + bottom) / 2
         outlet_x, outlet_y = (left + right) / 2, height - 50
         entry_x = right - 13
@@ -524,10 +636,50 @@ class TankSimulator:
                                    text=label, width=85, tags="rotulo-sensor")
 
         if self.cancel is not None and self.openings is not None and None not in self.openings:
-            draw_flow_direction(canvas, (left + right) / 2, (top + bottom) / 2,
+            draw_flow_direction(canvas, left + (right - left) * 0.18, (top + bottom) / 2,
                                 self.config.net_flow(self.openings))
-        if self.animation_timer is None and any(self.pump_opening(index) for index in range(2)):
-            self.animation_timer = self.parent.after(33, self.animate_pumps)
+        agitator_x = left + (right - left) * 0.56
+        agitator_y = top + (bottom - top) * 0.51
+        self.agitator_center = (agitator_x, agitator_y)
+        canvas.create_line(agitator_x, top, agitator_x, agitator_y, fill="#344b60", width=5)
+        canvas.create_rectangle(agitator_x - 17, top - 16, agitator_x + 17, top + 3,
+                                fill="#e2edf4", outline="#344b60", width=2)
+        canvas.create_text(agitator_x - 21, top - 7, text="Agitador", anchor="e", fill="#243746")
+
+        self.air_outlets = (left + (right - left) * 0.61, left + (right - left) * 0.83)
+        self.air_y = bottom - 15
+        air = self.cancel is not None and self.command_states[2]
+        air_color = "#087d80" if air else "#64748b"
+        manifold_y = bottom + 12
+        valve_x = right + 17
+        first, second = self.air_outlets
+        for tube in ((first, self.air_y, first, manifold_y, valve_x + 13, manifold_y),
+                     (second, self.air_y, second, manifold_y)):
+            canvas.create_line(*tube, fill="#344b60", width=7, joinstyle="round")
+            canvas.create_line(*tube, fill=air_color, width=3, joinstyle="round")
+        canvas.create_rectangle(valve_x - 10, manifold_y - 8, valve_x + 10, manifold_y + 8,
+                                outline=air_color, fill="#dbf4f3" if air else "#e2edf4", width=2)
+        canvas.create_text(valve_x + 15, manifold_y, text="EV aire", anchor="w", fill="#243746")
+        self.draw_accessories()
+        if self.animation_timer is None and self.animation_active():
+            self.animation_timer = self.parent.after(33, self.animate)
+
+    def agitator_direction(self):
+        return agitator_direction(self.command_states) if self.cancel is not None else 0
+
+    def animation_active(self):
+        return self.cancel is not None and (
+            self.agitator_direction() or self.command_states[2]
+            or any(self.pump_opening(index) for index in range(2))
+        )
+
+    def draw_accessories(self):
+        canvas = self.canvas
+        canvas.delete("accessory-animation")
+        draw_agitator_blades(canvas, *self.agitator_center, self.agitator_angle,
+                             self.agitator_direction(), "accessory-animation")
+        if self.cancel is not None and self.command_states[2]:
+            draw_air_bubbles(canvas, self.air_outlets, self.air_y, self.air_phase, "accessory-animation")
 
     def pump_opening(self, index):
         if self.cancel is None or self.openings is None:
@@ -546,15 +698,19 @@ class TankSimulator:
             self.canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill="#344b60",
                                     outline="", tags="rodete")
 
-    def animate_pumps(self):
+    def animate(self):
         self.animation_timer = None
-        openings = [self.pump_opening(index) for index in range(2)]
-        if not any(openings):
+        if not self.animation_active():
             return
-        for index, opening in enumerate(openings):
+        for index in range(2):
+            opening = self.pump_opening(index)
             self.rotor_angles[index] = (self.rotor_angles[index] + math.tau * 0.066 * opening) % math.tau
+        self.agitator_angle = (self.agitator_angle + 0.18 * self.agitator_direction()) % math.tau
+        if self.command_states[2]:
+            self.air_phase = (self.air_phase + 1.8) % 32
         self.draw_rotors()
-        self.animation_timer = self.parent.after(33, self.animate_pumps)
+        self.draw_accessories()
+        self.animation_timer = self.parent.after(33, self.animate)
 
     def draw_openings(self):
         flows = []

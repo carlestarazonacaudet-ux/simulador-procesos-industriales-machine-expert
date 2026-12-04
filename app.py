@@ -128,7 +128,8 @@ class MemoryApp:
         ttk.Button(heading, text="Conexión Modbus…", command=self.open_connection).pack(side="right", padx=(0, 8))
         ttk.Button(heading, text="Cargar configuración…", command=self.import_profile).pack(side="right", padx=8)
         ttk.Button(heading, text="Ayuda", command=self.open_help).pack(side="right")
-        self.memory_mode_button = ttk.Button(heading, text="Memoria local: no", command=self.toggle_local_mode)
+        self.memory_mode_button = tk.Button(heading, command=self.toggle_local_mode, padx=6)
+        self.update_memory_mode_button()
         self.memory_mode_button.pack(side="right", padx=8)
         root.bind("<F1>", lambda event: self.open_help())
 
@@ -719,7 +720,9 @@ class MemoryApp:
         self.restart_scan(delay=300)
 
     def update_memory_mode_button(self):
-        self.memory_mode_button.configure(text=f"Memoria local: {'sí' if self.local_mode else 'no'}")
+        label, color = ("SÍ", "#a61b1b") if self.local_mode else ("NO", "#176437")
+        self.memory_mode_button.configure(text=f"Memoria local: {label}",
+                                          foreground=color, activeforeground=color)
 
     def toggle_local_mode(self):
         if self.busy or self.pulse is not None:

@@ -70,6 +70,8 @@ class HelpWindow(tk.Toplevel):
                 continue
             if in_code:
                 self.document.insert("end", line + "\n", "code")
+            elif line.lstrip().startswith("<img "):
+                continue
             elif line.startswith("# "):
                 self.document.insert("end", line[2:] + "\n", "title")
             elif line.startswith("## "):

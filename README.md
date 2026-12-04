@@ -59,23 +59,29 @@ La confirmación indica que el servidor aceptó la orden. El escaneo comprueba e
 
 ## Simulación de depósito
 
-<img width="1364" height="677" alt="Captura de pantalla 2026-11-25 132630" src="https://github.com/user-attachments/assets/69176074-5329-4f94-a95f-36badae57389" />
-
 Abre **Simulación**, elige **Depósito** y configura la capacidad en litros. Para las válvulas puedes introducir `%MW100` o solo `100`. Basta con asignar una de las dos direcciones. La válvula sin dirección se mantiene cerrada. Indica el rango de mando y el caudal máximo en L/min. La pantalla muestra la escala de 0, 50 y 100 %, el valor leído y la apertura resultante. Por ejemplo, con rango 0–1000 y caudal máximo de 40 L/min, un valor de 250 abre la válvula al 25 % y solicita 10 L/min.
 
 Puedes configurar hasta cinco sensores de nivel, cada uno con su propio umbral en litros. El indicador y la línea marcan esa altura en el gráfico. El sensor se activa cuando el volumen alcanza o supera el umbral. Para publicar su estado por Modbus, asigna una dirección booleana como `%MX200.0`. Con solo el umbral, el sensor funciona en el gráfico. Si dejas ambos campos vacíos, queda deshabilitado.
 
+En **Agitación, aire y volumen**, asigna dos direcciones BOOL distintas para el agitador, por ejemplo `%M10` para el sentido horario y `%M11` para el antihorario. Las aspas giran cuando hay un solo mando activo. Con ambos bits a 1 o ambos a 0, se detienen. La **Electroválvula de aire** usa un tercer BOOL, por ejemplo `%M12`. Al activarlo aparece aire saliendo por los dos tubos del fondo.
+
+Debajo de **Capacidad (L)**, usa **Elegir color…** para cambiar el color del líquido en el gráfico. El color se guarda con el perfil.
+
+**Volumen actual → %MW** publica el volumen redondeado al litro más cercano en una palabra sin signo. Por ejemplo, usa `%MW110`. Al configurar esta salida, la capacidad máxima es de 65535 L. Los cuatro campos son opcionales y puedes iniciar la simulación con cualquiera de estas direcciones aunque dejes vacías las válvulas de entrada y salida.
+
 Pulsa **Iniciar** para guardar los parámetros y simular. El depósito comienza vacío al abrir la aplicación. Su volumen cambia según el balance entre los caudales de entrada y salida, con límites de cero y la capacidad configurada. **Pausar** conserva el volumen durante la sesión y deja de actualizar las salidas de sensores. Si falla la lectura de las válvulas, el volumen queda congelado hasta que se recupere la comunicación.
 
-La bomba de la izquierda lleva el agua a la parte superior derecha y la inferior la extrae por el fondo. Debajo de cada bomba se muestra su velocidad como porcentaje de apertura. El rodete acelera al aumentar la apertura y se detiene al 0 %. La flecha central apunta hacia arriba si entra más caudal del que sale y hacia abajo si sale más del que entra. Una raya indica que los caudales están equilibrados.
+La bomba de la izquierda lleva el fluido a la parte superior derecha y la inferior lo extrae por el fondo. Debajo de cada bomba se muestra su velocidad como porcentaje de apertura. El rodete acelera al aumentar la apertura y se detiene al 0 %. La flecha central apunta hacia arriba si entra más caudal del que sale y hacia abajo si sale más del que entra. Una raya indica que los caudales están equilibrados.
 
 ## Mezcla de tres depósitos
-
-<img width="1354" height="1072" alt="image" src="https://github.com/user-attachments/assets/55eda9c7-c757-48a9-bb6a-f7a0438edd15" />
 
 En **Simulación**, selecciona **Mezcla de tres depósitos**. Introduce el nombre, la capacidad y el volumen inicial de cada depósito. Configura el caudal máximo de cada origen. Si asignas una palabra `%MW`, el origen utiliza su rango mínimo y máximo para calcular la apertura. Si dejas la dirección vacía, ese origen descarga al caudal máximo mientras tenga líquido y quede espacio en la mezcla.
 
 El tercer depósito recibe la suma de los caudales que salen de los dos orígenes. Si uno se vacía, solo aporta el otro. Si la mezcla se llena, la transferencia se detiene y el líquido restante se conserva en los orígenes. El gráfico muestra el nivel de cada depósito y dos tuberías que se unen antes de entrar en la mezcla. Cada tramo se colorea cuando transporta líquido y muestra su caudal.
+
+Para llenar los depósitos 1 y 2 durante la simulación, asigna una palabra distinta en **Válvulas de líquido → Llenado → Mando %MW** de cada origen. Define el mínimo, el máximo y el caudal máximo de llenado. Con el rango 0–100 y un caudal máximo de 20 L/min, un valor de 50 solicita 10 L/min. El llenado y la descarga pueden funcionar a la vez. La entrada solo admite el caudal que cabe en el depósito, incluido el espacio que libera la descarga. Si dejas vacía la dirección, la entrada queda cerrada.
+
+El gráfico muestra una tubería de entrada de fluido sobre cada depósito de origen, junto con su caudal efectivo. La tubería aparece en gris cuando el caudal es cero. En **Datos del depósito → Color** puedes elegir un color para cada uno de los tres depósitos. Los colores se guardan con el perfil.
 
 Dentro de cada depósito, una flecha indica si su nivel sube o baja según los caudales efectivos. Una raya indica que el nivel se mantiene.
 
@@ -88,6 +94,8 @@ Para enviar los volúmenes al PLC, escribe una dirección en **Volumen actual �
 La descarga de la mezcla tiene su propio **Mando descarga %MW**, rango y caudal máximo. Sin dirección, descarga al caudal configurado. El caudal inicial es 0 L/min. En el gráfico, la tubería de descarga indica el caudal efectivo. El líquido que sale conserva la proporción de los componentes que había en la mezcla y deja espacio para que sigan entrando los dos orígenes.
 
 Cada depósito tiene dos sensores independientes. Introduce el **Umbral (L)** y, si quieres publicar su estado en el PLC, un bit como `%MX200.0` o `%MW100.0`. El sensor se activa al alcanzar el umbral y se desactiva al bajar de él. Con un umbral y sin dirección, funciona solo en el gráfico. Con ambos campos vacíos, queda deshabilitado. Usa la barra vertical o la rueda del ratón para desplazarte por el panel.
+
+Cada uno de los tres depósitos tiene dos mandos BOOL opcionales para el agitador, **Horario** y **Antihorario**, y un tercer mando BOOL para la **Electroválvula de aire**. Asigna direcciones distintas a los mandos de cada depósito. Si solo se activa un sentido, las aspas giran en esa dirección. Si los dos bits tienen el mismo valor, se detienen. Al activar la electroválvula aparecen burbujas en los dos tubos del fondo de ese depósito.
 
 ## Cinta transportadora
 
@@ -278,10 +286,11 @@ Asigna bits distintos. Puedes usar **Memoria local** y activar los bits de march
 
 Activa **Memoria local** en la barra superior para usar los simuladores sin Machine Expert. La pestaña **Memorias**, la **Botonera** y los simuladores comparten los mismos valores. Usa las direcciones habituales `%M`, `%MW`, `%MX` o bits de palabra. En el ATV320, elige **Origen → PLC** para que los bornes configurados utilicen esta memoria compartida. **Prueba local** corresponde a los mandos propios del ATV320.
 
+El botón aparece en rojo con **Memoria local: SÍ** cuando los simuladores usan la memoria interna. Aparece en verde con **Memoria local: NO** cuando está seleccionado Modbus TCP. El color verde indica el modo seleccionado. El estado de la conexión se consulta en **Conexión Modbus…**.
+
 Al cambiar de modo, los simuladores quedan en pausa. La memoria local comienza a cero y conserva sus valores mientras la aplicación está abierta. El programa recuerda el modo y restaura los valores de escritura guardados en el próximo inicio. El modo local sustituye el intercambio de variables Modbus dentro de la aplicación. Para ejecutar la lógica Ladder, usa Machine Expert.
 
 Si usas el modo **Online → Simulación** integrado de EcoStruxure Machine Expert, Schneider indica que ese simulador usa el protocolo de Machine Expert y no ofrece Modbus TCP. Para usar esta aplicación en `127.0.0.1`, hace falta un servidor o puente Modbus TCP local que publique las variables. También puedes conectarte directamente a un PLC con el servidor Modbus TCP habilitado usando su dirección IP. [FAQ de Schneider sobre el simulador](https://www.se.com/es/es/faqs/FAQ000224762/)
-
 ## Autor y licencia
 
 Autor: **Carles Tarazona**.
