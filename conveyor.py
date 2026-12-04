@@ -3,7 +3,7 @@
 import queue
 import random
 import sys
-from math import atan2, degrees, hypot, isfinite, isqrt, sqrt
+from math import atan2, ceil, degrees, hypot, isfinite, isqrt, sqrt
 import threading
 import time
 import tkinter as tk
@@ -14,7 +14,8 @@ if sys.platform == "win32":
     import winsound
 
 from modbus import Address, ProtocolError, parse_address
-from simulation import AddressField, check_addresses, configured, nonnegative_number, startup_error
+from simulation import (AddressField, bind_address_field, check_addresses, configured, nonnegative_number,
+                        simulation_speed_control, startup_error)
 
 STATIONS = (("Entrada", 0.04), ("Centro", 0.50), ("Final", 0.96))
 SIZES = ("Pequeñas", "Grandes")
@@ -302,6 +303,7 @@ class BeltConfig:
     size: str
     limit: int | None
     height_sensor: HeightSensor | None = None
+    clear_address: Address | None = None
 
     def drive_speed(self, word):
         value = word - 65536 if word >= 32768 else word
@@ -371,13 +373,15 @@ class ConveyorSimulator:
         self.bit_panel.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.bit_panel.columnconfigure(0, weight=1)
         self.bit_panel.columnconfigure(1, minsize=132)
-        self.field(self.bit_panel, "derecha", "Marcha adelante" if height_mode else "Marcha derecha", "", 0, align="ew")
-        self.field(self.bit_panel, "izquierda", "Marcha atrás" if height_mode else "Marcha izquierda", "", 1, align="ew")
+        self.field(self.bit_panel, "derecha", "Marcha adelante" if height_mode else "Marcha derecha", "", 0,
+                   align="ew", address=True)
+        self.field(self.bit_panel, "izquierda", "Marcha atrás" if height_mode else "Marcha izquierda", "", 1,
+                   align="ew", address=True)
         self.drive_panel = ttk.Frame(drive)
         self.drive_panel.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.drive_panel.columnconfigure(0, weight=1)
         self.drive_panel.columnconfigure(1, minsize=132)
-        self.field(self.drive_panel, "variador", "Consigna %MW", "", 0, align="ew")
+        self.field(self.drive_panel, "variador", "Consigna %MW", "", 0, align="ew", address=True)
         self.field(self.drive_panel, "minimo", "Izquierda máx.", "-100", 1, align="ew")
         self.field(self.drive_panel, "maximo", "Derecha máx.", "100", 2, align="ew")
         ttk.Label(self.drive_panel, text="0 = parada").grid(row=3, columnspan=2, sticky="w")
@@ -407,7 +411,7 @@ class ConveyorSimulator:
                 ("altura_10v", "Ancho a 10 V (mm)" if tile_mode else "Altura a 10 V (mm)", "80"),
                 ("cuentas_10v", "Valor %MW a 10 V", "10000"),
             )):
-                self.field(sensors, key, label, default, index, width=10)
+                self.field(sensors, key, label, default, index, width=10, address=key == "salida_analogica")
             process = ttk.Frame(connections, padding=5)
             connections.insert(1, process, text="Proceso")
             self.choice(process, "metodo_altura", "Método", PROCESS_METHODS, 0)
@@ -431,7 +435,7 @@ class ConveyorSimulator:
                 ), 1):
                     self.field(geometry, key, label, default, row, width=11)
                 for row, (key, label) in enumerate(self.tile_channels(), 4):
-                    self.field(geometry, key, f"{label} %MW", "", row, width=11)
+                    self.field(geometry, key, f"{label} %MW", "", row, width=11, address=True)
                 ttk.Label(geometry, text="Negativo ↑   Positivo ↓").grid(row=8, columnspan=2, sticky="w")
         else:
             for column, name in enumerate(("Posición", "Pequeñas", "Grandes")):
@@ -440,13 +444,13 @@ class ConveyorSimulator:
                 ttk.Label(sensors, text=name).grid(row=index + 1, column=0, sticky="w")
                 for size_index in range(2):
                     self.field(sensors, f"sensor{size_index * 3 + index}", "", "", index + 1,
-                               column=size_index + 1, width=10)
+                               column=size_index + 1, width=10, address=True)
         for index, (key, name, _) in enumerate(SIGNALS):
-            self.field(lights, key, name, "", index, width=11)
+            self.field(lights, key, name, "", index, width=11, address=True)
         ttk.Label(meters, text="Dirección").grid(row=0, column=1, sticky="w")
         ttk.Label(meters, text="Nombre").grid(row=0, column=2, sticky="w")
         for index, (key, name) in enumerate(METERS, 1):
-            self.field(meters, key, name, "", index, width=11)
+            self.field(meters, key, name, "", index, width=11, address=True)
             self.field(meters, f"{key}_nombre", "", "", index, column=2, width=17)
         self.make_buttons(controls, bind_pulse)
 
@@ -463,6 +467,10 @@ class ConveyorSimulator:
         self.start_button.pack(side="left")
         self.reset_button = ttk.Button(actions, text="Retirar piezas" if height_mode else "Retirar cajas", command=self.reset)
         self.reset_button.pack(side="left", padx=8)
+        clear_control = ttk.Frame(actions)
+        clear_control.pack(side="left")
+        self.field(clear_control, "retirar_bit", "Bit de retirada", "", 0, width=9, address=True)
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(actions)
         self.motion = tk.StringVar()
         ttk.Label(actions, textvariable=self.motion, font=("Segoe UI", 10, "bold")).pack(side="left", padx=8)
         self.counter = tk.StringVar()
@@ -528,6 +536,8 @@ class ConveyorSimulator:
                     editor = ttk.Entry(panel, textvariable=variable, width=12)
                     editor.bind("<Return>", lambda event: self.save_buttons())
                     editor.bind("<FocusOut>", lambda event: self.save_buttons())
+                    if suffix == "bit":
+                        bind_address_field(editor, variable)
                 editor.grid(row=row, column=column, sticky="w", padx=3)
             bind_pulse(button, lambda key=key, label=label, button=button: self.press_button(key, label, button))
         selector_panel = ttk.Frame(panel)
@@ -547,6 +557,8 @@ class ConveyorSimulator:
                 editor.grid(row=4 + index, column=column, sticky="w", padx=3, pady=2)
                 editor.bind("<Return>", lambda event: self.save_buttons())
                 editor.bind("<FocusOut>", lambda event: self.save_buttons())
+                if column == 1:
+                    bind_address_field(editor, variable)
             ttk.Label(panel, text=f"Pos. {index}").grid(row=4 + index, column=3, sticky="w", padx=3)
         self.selector = ttk.Combobox(panel, values=("Pos. 1", "Pos. 2"), width=8, state="readonly")
         self.selector.grid(row=7, column=3, sticky="w", padx=3, pady=(4, 0))
@@ -648,13 +660,18 @@ class ConveyorSimulator:
         geometry = self.height_sensor.tile_geometry
         return (self.height_sensor.address, *(geometry.sensor_addresses if geometry is not None else ()))
 
-    def field(self, panel, key, name, default, row, column=1, width=14, align="w"):
+    def field(self, panel, key, name, default, row, column=1, width=14, align="w", address=False):
         variable = tk.StringVar(value=default)
         self.fields[key] = variable
         if name:
             ttk.Label(panel, text=name).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=2)
         editor = ttk.Entry(panel, textvariable=variable, width=width)
         editor.grid(row=row, column=column, sticky=align, padx=3, pady=2)
+        if address:
+            bind_address_field(editor, variable, numeric_word=(
+                key in ("variador", "salida_analogica") or key in dict(METERS)
+                or key in dict(self.tile_channels())
+            ))
         self.editors.append(editor)
 
     def choice(self, panel, key, name, options, row):
@@ -904,6 +921,10 @@ class ConveyorSimulator:
         commands = [AddressField(f"{movement} / Marcha derecha", fields["derecha"], right),
                     AddressField(f"{movement} / Marcha izquierda", fields["izquierda"], left)]
         drive_field = [AddressField(drive_label, fields["variador"], drive)]
+        raw_clear = fields.get("retirar_bit", "")
+        clear_address = self.bit(raw_clear, "Bit de retirada")
+        commands.append(AddressField("Bit de retirada", raw_clear, clear_address))
+        check_addresses(commands[-1:], drive_field, shared_word=True)
         check_addresses(commands)
         check_addresses(commands, sensor_fields)
         check_addresses(sensor_fields, drive_field, shared_word=True)
@@ -953,7 +974,7 @@ class ConveyorSimulator:
         if size not in (*sizes, "Aleatorias"):
             raise ValueError(f"{configured(f'{movement} / Tipo de pieza', size)}. Selecciona un tipo disponible.")
         return BeltConfig(right, left, drive, minimum, maximum, sensors, signals, meters, meter_names,
-                          speed / 100, interval, size, limit, height_sensor)
+                          speed / 100, interval, size, limit, height_sensor, clear_address)
 
     def toggle(self):
         if self.cancel is not None:
@@ -966,7 +987,8 @@ class ConveyorSimulator:
             geometry = config.height_sensor.tile_geometry if config.height_sensor is not None else None
             sensor_words = geometry.sensor_addresses if geometry is not None else ()
             endpoint = self.endpoint() if any((config.right, config.left, config.drive, analog,
-                                               *sensor_words, *config.sensors, *config.signals, *config.meters)) else None
+                                               config.clear_address, *sensor_words, *config.sensors,
+                                               *config.signals, *config.meters)) else None
         except ValueError as error:
             startup_error(self.parent, "la cinta", self.status, error)
             return
@@ -987,9 +1009,9 @@ class ConveyorSimulator:
         self.speed_ratio = 0.0
         self.meters = (None,) * len(METERS)
         self.published = {}
+        self.clear_active = False
         self.cancel = threading.Event()
         self.start_button.configure(text="Pausar")
-        self.reset_button.configure(state="disabled")
         self.mode_picker.configure(state="disabled")
         for choice in self.choices:
             choice.configure(state="disabled")
@@ -1008,7 +1030,6 @@ class ConveyorSimulator:
             self.parent.after_cancel(self.timer)
             self.timer = None
         self.start_button.configure(text="Iniciar")
-        self.reset_button.configure(state="normal")
         self.mode_picker.configure(state="readonly")
         for choice in self.choices:
             choice.configure(state="readonly")
@@ -1019,7 +1040,7 @@ class ConveyorSimulator:
         self.draw()
 
     def reset(self):
-        self.belt = Belt()
+        self.belt = Belt(feed_in=self.config.interval) if self.cancel is not None else Belt()
         self.draw()
 
     def schedule(self, delay=SAMPLE_MS):
@@ -1030,12 +1051,14 @@ class ConveyorSimulator:
         self.timer = None
         self.in_flight = True
         cancel = self.cancel
-        args = (cancel, self.config, self.target, self.belt, self.last_sample,
-                self.published.copy(), self.compatibility.get())
+        belt = self.belt
+        args = (cancel, self.config, self.target, belt, self.last_sample,
+                self.published.copy(), self.compatibility.get(), self.clear_active, self.simulation_speed.get())
         threading.Thread(target=self.cycle, args=args, daemon=True).start()
-        self.parent.after(15, self.poll, cancel)
+        self.parent.after(15, self.poll, cancel, belt)
 
-    def cycle(self, cancel, config, endpoint, belt, last, published, compatibility):
+    def cycle(self, cancel, config, endpoint, belt, last, published, compatibility, clear_active=False,
+              simulation_speed=1.0):
         warning = ""
         errors = []
         drive_ok = True
@@ -1059,11 +1082,19 @@ class ConveyorSimulator:
         except (OSError, ProtocolError) as error:
             errors.append(f"No se pudo leer el mando de la cinta. {error}")
             direction, ratio, drive_ok = 0, 0.0, False
+        clear_requested = False
+        if config.clear_address is not None and not cancel.is_set():
+            try:
+                active = bool(self.exchange(*endpoint, config.clear_address, cancelled=cancel))
+                clear_requested = active and not clear_active
+                clear_active = active
+            except (OSError, ProtocolError) as error:
+                errors.append(f"Bit de retirada: {error}")
         if cancel.is_set():
             self.results.put((None, ""))
             return
         now = time.monotonic()
-        # Keep each movement shorter than a box so it cannot skip a sensor.
+        # Bound each physics step even when several steps run between PLC samples.
         seconds = min(0.15, now - last) if last is not None else 0.0
         height_sensor = config.height_sensor
         sizes = METAL_SIZES if height_sensor is not None else SIZES
@@ -1071,9 +1102,15 @@ class ConveyorSimulator:
         if self.tile_mode and direction:
             min_width = MAX_TILE_LENGTH * process.heights[0] / process.heights[2]
             seconds = min(seconds, min_width / (config.speed * ratio))
-        belt = belt.advance(direction, config.speed * ratio, config.interval, seconds,
-                            config.size, config.limit, sizes, process,
-                            tile_geometry=height_sensor.tile_geometry if height_sensor is not None else None)
+        if clear_requested:
+            belt = Belt(feed_in=config.interval)
+        else:
+            steps = ceil(simulation_speed)
+            step_seconds = seconds * simulation_speed / steps
+            geometry = height_sensor.tile_geometry if height_sensor is not None else None
+            for _ in range(steps):
+                belt = belt.advance(direction, config.speed * ratio, config.interval, step_seconds,
+                                    config.size, config.limit, sizes, process, tile_geometry=geometry)
         outputs = {}
         labels = {}
         for address, active, (name, _, size) in zip(config.sensors, belt.detect(), SENSORS):
@@ -1133,14 +1170,15 @@ class ConveyorSimulator:
             except (OSError, ProtocolError) as error:
                 meters.append(None)
                 errors.append(f"{name}: {error}")
-        self.results.put(((belt, direction, ratio, now if drive_ok else None, published, tuple(signals), tuple(meters)),
+        self.results.put(((belt, direction, ratio, now if drive_ok else None, published, tuple(signals), tuple(meters),
+                           clear_active),
                           " ".join(errors) or warning))
 
-    def poll(self, cancel):
+    def poll(self, cancel, sampled_belt):
         try:
             result, error = self.results.get_nowait()
         except queue.Empty:
-            self.parent.after(15, self.poll, cancel)
+            self.parent.after(15, self.poll, cancel, sampled_belt)
             return
         self.in_flight = False
         if self.cancel is cancel:
@@ -1153,8 +1191,10 @@ class ConveyorSimulator:
                 self.draw()
                 self.motion.set("Cinta detenida por falta de señal")
             else:
-                (self.belt, self.direction, self.speed_ratio, self.last_sample,
-                 self.published, signals, self.meters) = result
+                (belt, self.direction, self.speed_ratio, self.last_sample,
+                 self.published, signals, self.meters, self.clear_active) = result
+                if self.belt is sampled_belt:
+                    self.belt = belt
                 self.update_signals(signals)
                 self.draw()
             self.status.set(error or ("Cinta en marcha." if self.direction else "Sin orden de marcha."))

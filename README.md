@@ -15,6 +15,8 @@ Abre esta guía con **Ayuda** o con **F1**. Selecciona un tema en **Contenido** 
 
 ## Abrir la aplicación
 
+En **Versión → Buscar actualizaciones…**, el programa consulta la última versión estable de GitHub Releases. Si hay una nueva, puedes confirmar la descarga y la instalación. El programa comprueba el SHA-256 publicado por GitHub, guarda la configuración, se cierra, sustituye el ejecutable y vuelve a abrirse. Si el directorio bloquea la escritura, puedes descargar el ejecutable desde **Versión → Ver versiones en GitHub**. La instalación conserva `memorias.json`. También puedes activar **Comprobar al iniciar** para recibir avisos de nuevas versiones.
+
 En Windows de 64 bits, abre `MachineExpertPLC.exe` directamente. El ejecutable usa el archivo `memorias.json` junto al programa. Si Windows impide guardarlo allí, la aplicación conserva la configuración en `%LOCALAPPDATA%\MachineExpertPLC`, en una subcarpeta asociada a la ubicación del programa. Para trasladar la configuración a otra carpeta, puedes exportarla con **Guardar como…** e importarla allí.
 
 La chincheta **Fijar ventana** mantiene la aplicación por encima de las demás ventanas. Vuelve a pulsarla para desactivar esta opción.
@@ -38,6 +40,8 @@ Abre **Conexión Modbus…**, al lado de **Guardar como…**, para editar el ser
 <img width="1098" height="691" alt="Captura de pantalla 2026-11-25 132600" src="https://github.com/user-attachments/assets/d529b23f-970a-49b9-a360-975cb10bc5c5" />
 
 El signo `%` inicial es opcional. Por ejemplo, `%M1` y `M1` son equivalentes, igual que `%MW2` y `MW2` o `%MX200.0` y `MX200.0`.
+
+Los campos de dirección de los simuladores muestran el prefijo `%` al confirmar con Intro, salir del campo o cargar un perfil. Cada señal conserva su tipo. Los mandos BOOL aceptan una bobina o un bit de palabra según el campo, y las palabras analógicas requieren `%MW` completa.
 
 | Dirección | Tipo | Valor de escritura |
 | --- | --- | --- |
@@ -66,6 +70,10 @@ Puedes configurar hasta cinco sensores de nivel, cada uno con su propio umbral e
 En **Agitación, aire y volumen**, asigna dos direcciones BOOL distintas para el agitador, por ejemplo `%M10` para el sentido horario y `%M11` para el antihorario. Las aspas giran cuando hay un solo mando activo. Con ambos bits a 1 o ambos a 0, se detienen. La **Electroválvula de aire** usa un tercer BOOL, por ejemplo `%M12`. Al activarlo aparece aire saliendo por los dos tubos del fondo.
 
 Debajo de **Capacidad (L)**, usa **Elegir color…** para cambiar el color del líquido en el gráfico. El color se guarda con el perfil.
+
+Usa **Velocidad ×** en los simuladores de procesos para acelerar el tiempo desde la casilla o la barra deslizante. Admite valores de 1,0 a 20,0 con un decimal y puedes cambiarlo en marcha. A 2,5× transcurren 2,5 segundos de simulación por cada segundo real. Esto acelera el llenado y el vaciado de los depósitos, el movimiento y la alimentación de las cintas, las rampas del ATV320 y los movimientos de los robots. La consulta de señales Modbus de estos equipos mantiene su frecuencia habitual.
+
+En **Botonera** y **Botonera lite**, el control compartido **Actualización ×** ajusta la frecuencia de lectura de los displays y pilotos. Los pulsadores y selectores conservan su funcionamiento.
 
 **Volumen actual → %MW** publica el volumen redondeado al litro más cercano en una palabra sin signo. Por ejemplo, usa `%MW110`. Al configurar esta salida, la capacidad máxima es de 65535 L. Los cuatro campos son opcionales y puedes iniciar la simulación con cualquiera de estas direcciones aunque dejes vacías las válvulas de entrada y salida.
 
@@ -102,6 +110,8 @@ Cada uno de los tres depósitos tiene dos mandos BOOL opcionales para el agitado
 <img width="1364" height="878" alt="Captura de pantalla 2026-11-25 132029" src="https://github.com/user-attachments/assets/cd93abe0-9a36-49b0-bee6-275fb87c314d" />
 
 En **Simulación**, selecciona **Cinta transportadora**, configura el mando y pulsa **Iniciar**.
+
+En **Cinta transportadora**, **Cinta de medición de altura**, **Cinta de medición de ancho** e **Inspección por cuatro esquinas**, puedes pulsar **Retirar cajas** o **Retirar piezas** con la simulación en marcha. Para ordenar la retirada desde el PLC o la memoria local, asigna un **Bit de retirada**, por ejemplo `%M50`, y cambia su valor de 0 a 1. Para repetir la retirada, vuelve primero a 0. La cinta conserva la orden de marcha y reanuda la alimentación tras el intervalo configurado.
 
 - **Dos bits.** Configura **Marcha derecha** y **Marcha izquierda**. La cinta se mueve cuando solo uno de los bits está activo. Con ambos bits apagados o ambos encendidos, se detiene.
 - **Variador %MW.** Configura una palabra de 16 bits con signo, un mínimo negativo y un máximo positivo. El mínimo da la máxima velocidad hacia la izquierda, el máximo la da hacia la derecha y cero detiene la cinta. Los valores intermedios ajustan la velocidad en proporción. Con rango de -100 a 200, una consigna de -50 da un 50 % hacia la izquierda y 100 da un 50 % hacia la derecha.

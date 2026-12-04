@@ -8,7 +8,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from modbus import ProtocolError, parse_address
-from simulation import AddressField, check_addresses, configured, nonnegative_number, startup_error
+from simulation import (AddressField, bind_address_field, check_addresses, configured, nonnegative_number,
+                        simulation_speed_control, startup_error)
 
 
 # Semirrecorridos en coordenadas centradas del simulador y velocidades de ficha.
@@ -83,6 +84,7 @@ class FanucSimulator:
         toolbar.pack(fill="x")
         self.start_button = ttk.Button(toolbar, text="Iniciar")
         self.start_button.pack(side="left")
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(toolbar)
         ttk.Label(toolbar, textvariable=self.status).pack(side="left", padx=10)
         self.fields["workspace"] = tk.StringVar(value="1")
         ttk.Checkbutton(toolbar, text="Zona de trabajo", variable=self.fields["workspace"],
@@ -158,6 +160,8 @@ class FanucSimulator:
         widget.grid(row=row, column=column, sticky="ew", padx=4, pady=2)
         widget.bind("<FocusOut>", lambda event: self.save())
         widget.bind("<<ComboboxSelected>>", lambda event: self.save())
+        if key.startswith(("in_", "out_")) or any(key == address_key for address_key, _ in (*COMMANDS, *STATES)):
+            bind_address_field(widget, var)
         if config:
             self.config_controls.append(widget)
 
@@ -264,7 +268,7 @@ class FanucSimulator:
 
     def tick(self):
         now = time.monotonic()
-        self.motion.advance(min(0.2, now - self.last_tick))
+        self.motion.advance(min(0.2, now - self.last_tick) * self.simulation_speed.get())
         self.last_tick = now
         if self.target is None:
             self.closed = self.manual_grip.get()

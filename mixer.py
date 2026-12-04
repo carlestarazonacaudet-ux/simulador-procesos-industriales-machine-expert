@@ -10,9 +10,10 @@ from tkinter import ttk
 
 from modbus import Address, ProtocolError, parse_address
 from simulation import (DEFAULT_TANK_COLOR, SAMPLE_MS, TANK_COMMANDS, AddressField, Sensor, Valve, agitator_direction,
+                        bind_address_field,
                         check_addresses, configured, draw_agitator_blades, draw_air_bubbles,
                         draw_flow_direction, draw_vessel, nonnegative_number, optional_address, parse_valve,
-                        scrollable_content, startup_error, vessel_color, vessel_color_picker)
+                        scrollable_content, simulation_speed_control, startup_error, vessel_color, vessel_color_picker)
 
 COMMANDS_OFF = ((False, False, False),) * 3
 MIXER_COLORS = (DEFAULT_TANK_COLOR, "#237d70", "#7358a6")
@@ -88,6 +89,7 @@ class MixerSimulator:
         self.start_button.pack(side="left")
         self.reset_button = ttk.Button(actions, text="Restablecer volúmenes", command=self.reset)
         self.reset_button.pack(side="left", padx=8)
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(actions)
         self.total = tk.StringVar()
         ttk.Label(actions, textvariable=self.total, font=("Segoe UI", 11, "bold")).pack(side="left", padx=8)
         ttk.Label(content, textvariable=self.status, wraplength=960).pack(anchor="w", pady=(0, 6))
@@ -162,6 +164,8 @@ class MixerSimulator:
             ttk.Label(card, text=title).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=2)
         editor = ttk.Entry(card, textvariable=variable, width=width)
         editor.grid(row=row, column=column, sticky="w", padx=(0, 4), pady=2)
+        if key.endswith(("_direccion", "_bit", "_mw")) or key in ("direccion", "agitador_horario", "agitador_antihorario"):
+            bind_address_field(editor, variable, numeric_word=key in ("direccion", "llenado_direccion", "volumen_mw"))
         self.editors.append(editor)
 
     def load(self, settings):
@@ -447,7 +451,7 @@ class MixerSimulator:
                     inlet_requested = tuple(opening * valve.max_flow
                                             for opening, valve in zip(self.openings[3:], self.config.inlets))
                     before = self.volumes
-                    elapsed = now - self.sample_time
+                    elapsed = (now - self.sample_time) * self.simulation_speed.get()
                     self.volumes, self.flows = self.config.transfer(before, requested, elapsed, inlet_requested)
                     self.inlet_flows = tuple(
                         min(flow, max(0.0, (self.config.capacities[index] - before[index]) * 60 / elapsed

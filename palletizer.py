@@ -6,11 +6,13 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass, replace
+from math import ceil
 from tkinter import ttk
 
 from conveyor import SIGNALS, ConveyorSimulator
 from modbus import ProtocolError
-from simulation import AddressField, check_addresses, configured, nonnegative_number, scrollable_content, startup_error
+from simulation import (AddressField, bind_address_field, check_addresses, configured, nonnegative_number,
+                        scrollable_content, simulation_speed_control, startup_error)
 
 MODES = ("Encoder", "Palabra de posición", "Bits de posición")
 POSITIONS = ("Recogida", "Estación 1", "Estación 2", "Estación 3", "Pila de palets")
@@ -319,6 +321,7 @@ class PalletizerSimulator:
         actions.pack(before=controls, fill="x", pady=4)
         self.start_button = ttk.Button(actions, text="Iniciar", command=self.toggle)
         self.start_button.pack(side="left")
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(actions)
         self.reset_button = ttk.Button(actions, text="Restablecer", command=self.reset_session)
         self.reset_button.pack(side="left", padx=6)
         ttk.Label(actions, textvariable=self.status, wraplength=820).pack(side="left", padx=6)
@@ -336,6 +339,10 @@ class PalletizerSimulator:
         ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6))
         editor = ttk.Entry(panel, textvariable=variable, width=10)
         editor.grid(row=row, column=1, sticky="ew", pady=1)
+        if namespace is not None:
+            bind_address_field(editor, variable, numeric_word=(
+                namespace is self.words or key in ("encoder", "encoder_z") or key.startswith("display")
+            ))
         self.edits.append((editor, "normal"))
 
     def show_mode(self):
@@ -499,11 +506,11 @@ class PalletizerSimulator:
         self.in_flight = True
         cancel = self.cancel
         args = (cancel, self.config, self.target, self.state, self.last_sample,
-                self.published.copy(), self.compatibility.get())
+                self.published.copy(), self.compatibility.get(), self.simulation_speed.get())
         threading.Thread(target=self.cycle, args=args, daemon=True).start()
         self.parent.after(15, self.poll, cancel)
 
-    def cycle(self, cancel, config, endpoint, state, last, published, compatibility):
+    def cycle(self, cancel, config, endpoint, state, last, published, compatibility, simulation_speed=1.0):
         readings, errors, cache = {}, [], {}
 
         def read(key):
@@ -526,7 +533,10 @@ class PalletizerSimulator:
         valid = not any(config.addresses[key] is not None and readings[key] is None for key in control_keys)
         if valid:
             elapsed = min(.2, now - last) if last is not None else 0.0
-            state = state.step(config, readings, elapsed)
+            steps = ceil(simulation_speed)
+            step_elapsed = elapsed * simulation_speed / steps
+            for _ in range(steps):
+                state = state.step(config, readings, step_elapsed)
         for key, value in state.outputs(config).items():
             if cancel.is_set():
                 self.results.put(None)

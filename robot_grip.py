@@ -6,7 +6,8 @@ from time import monotonic
 from tkinter import Canvas, StringVar, ttk
 
 from modbus import ProtocolError, parse_address
-from simulation import AddressField, check_addresses, configured, startup_error
+from simulation import (AddressField, bind_address_field, check_addresses, configured, simulation_speed_control,
+                        startup_error)
 from grip_scene import BOX_HEIGHT, draw_scene, station
 
 
@@ -136,7 +137,9 @@ class RobotGripSimulator:
         self.auto_done = self.auto_fault = False
         self.previous_commands = {}
         self.running_belts = (False, False)
-        self.next_step = [0.0, 0.0]
+        self.next_step = [None, None]
+        self.belt_time = 0.0
+        self.last_belt_tick = None
         self.mapping = {}
         self.cell = GripCell()
         self.fields = {"tool": StringVar(value=TOOLS[0])}
@@ -150,6 +153,7 @@ class RobotGripSimulator:
         toolbar.pack(fill="x")
         self.start_button = ttk.Button(toolbar, text="Iniciar")
         self.start_button.pack(side="left")
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(toolbar)
         ttk.Label(toolbar, text="Herramienta").pack(side="left", padx=(12, 5))
         self.selector = ttk.Combobox(toolbar, textvariable=self.fields["tool"], values=TOOLS,
                                      state="readonly", width=18)
@@ -174,6 +178,7 @@ class RobotGripSimulator:
                 entry = ttk.Entry(signals, textvariable=field, width=9)
                 entry.grid(row=row * 2 + 1, column=column, sticky="ew", padx=4)
                 entry.bind("<FocusOut>", lambda event: self.save())
+                bind_address_field(entry, field)
                 signals.columnconfigure(column, weight=1)
                 self.entries.append(entry)
             first = end
@@ -247,7 +252,7 @@ class RobotGripSimulator:
         self.pose = self.target_pose()
         self.local_run = [False, False]
         self.running_belts = (False, False)
-        self.next_step = [0.0, 0.0]
+        self.next_step = [None, None]
         self.status.set("Selecciona una casilla para mover la herramienta." if self.cancel else "En pausa")
         self.refresh()
 
@@ -293,7 +298,9 @@ class RobotGripSimulator:
             startup_error(self.parent, "Robot de agarre", self.status, error)
             return
         self.mask_fallback = self.compatibility.get()
-        self.next_step = [0.0, 0.0]
+        self.next_step = [None, None]
+        self.belt_time = 0.0
+        self.last_belt_tick = None
         self.previous_commands.clear()
         self.auto_done = self.auto_fault = False
         self.cancel = threading.Event()
@@ -381,16 +388,26 @@ class RobotGripSimulator:
 
     def apply_belt_commands(self, commands):
         now = monotonic()
+        if self.last_belt_tick is not None:
+            elapsed = min(BELT_INTERVAL, now - self.last_belt_tick)
+            self.belt_time += elapsed * self.simulation_speed.get()
+        self.last_belt_tick = now
         steps = []
         for index, running in enumerate(commands):
-            move = running and now >= self.next_step[index]
-            if move:
-                self.next_step[index] = now + BELT_INTERVAL
-            elif not running:
-                self.next_step[index] = 0.0
-            steps.append(move)
+            count = 0
+            deadline = self.next_step[index]
+            if not running:
+                self.next_step[index] = None
+            elif deadline is None:
+                count = 1
+                self.next_step[index] = self.belt_time + BELT_INTERVAL
+            elif self.belt_time >= deadline:
+                count = int((self.belt_time - deadline) / BELT_INTERVAL) + 1
+                self.next_step[index] = deadline + count * BELT_INTERVAL
+            steps.append(count)
         self.running_belts = tuple(commands)
-        self.cell.advance(*steps)
+        for step in range(max(steps)):
+            self.cell.advance(step < steps[0], step < steps[1])
         self.refresh()
         self.timer = self.parent.after(SAMPLE_MS, self.step_belts)
 
@@ -488,10 +505,15 @@ class RobotGripSimulator:
     def animate(self, on_complete=None):
         origin, goal = self.pose, self.target_pose()
         duration = max(.10, dist(origin, goal) / 150)
-        start = monotonic()
+        last_frame = monotonic()
+        simulated_elapsed = 0.0
 
         def frame():
-            elapsed = min(1, (monotonic() - start) / duration)
+            nonlocal last_frame, simulated_elapsed
+            now = monotonic()
+            simulated_elapsed += (now - last_frame) * self.simulation_speed.get()
+            last_frame = now
+            elapsed = min(1, simulated_elapsed / duration)
             fraction = elapsed * elapsed * (3 - 2 * elapsed)
             self.pose = tuple(a + (b - a) * fraction for a, b in zip(origin, goal))
             if elapsed < 1:

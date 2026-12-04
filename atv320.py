@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from tkinter import messagebox, ttk
 
 from modbus import ProtocolError, parse_address
-from simulation import AddressField, check_addresses, configured, nonnegative_number, startup_error
+from simulation import (AddressField, bind_address_field, check_addresses, configured, nonnegative_number,
+                        simulation_speed_control, startup_error)
 
 
 DIGITAL_INPUTS = (
@@ -160,6 +161,7 @@ class ATV320Simulator:
         toolbar.pack(fill="x")
         self.start_button = ttk.Button(toolbar, text="Iniciar", command=self.toggle)
         self.start_button.pack(side="left")
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(toolbar)
         ttk.Label(toolbar, textvariable=self.connection_status, wraplength=770).pack(side="left", padx=10)
 
         self.canvas = tk.Canvas(parent, height=310, background="#eaf0f4", highlightthickness=0)
@@ -246,6 +248,8 @@ class ATV320Simulator:
         self.controls.append(control)
         control.bind("<<ComboboxSelected>>", lambda event: self.save())
         control.bind("<FocusOut>", lambda event: self.save())
+        if any(key == address_key for address_key, _, _ in (*DIGITAL_INPUTS, *REFERENCES, *OUTPUTS, POT_OUTPUT)):
+            bind_address_field(control, var)
         if key in ("lsp", "hsp", "local_hz"):
             control.bind("<FocusOut>", lambda event: self.sync_pot(), add="+")
 
@@ -377,7 +381,7 @@ class ATV320Simulator:
 
     def tick(self):
         now = time.monotonic()
-        dt = min(0.2, now - self.last_tick)
+        dt = min(0.2, now - self.last_tick) * self.simulation_speed.get()
         self.last_tick = now
         if not self.target_endpoint:
             command = self.demo_command.get()

@@ -8,7 +8,8 @@ from tkinter import ttk
 
 from conveyor import ConveyorSimulator
 from modbus import ProtocolError, parse_address
-from simulation import AddressField, check_addresses, configured, scrollable_content, startup_error
+from simulation import (AddressField, bind_address_field, check_addresses, configured, normalize_address_fields,
+                        scrollable_content, simulation_speed_control, startup_error)
 
 COLORS = {"Rojo": "#bc372f", "Verde": "#188752", "Amarillo": "#d49c17",
           "Azul": "#2775b9", "Blanco": "#d9e2eb", "Negro": "#344455"}
@@ -41,6 +42,9 @@ class ControlPanel:
         bar.pack(fill="x", pady=(0, 5))
         self.start_button = ttk.Button(bar, text="Iniciar", command=self.toggle)
         self.start_button.pack(side="left")
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(
+            bar, label="Actualización ×"
+        )
         ttk.Label(bar, textvariable=self.status, wraplength=920).pack(side="left", padx=10)
         board = scrollable_content(parent, padding=(8, 4, 8, 10), background="#233547")
         for column in range(12):
@@ -71,8 +75,12 @@ class ControlPanel:
         self.reset_session()
 
     def make_lite(self, parent, bind_pulse):
-        self.lite_start_button = ttk.Button(parent, text="Iniciar", command=self.toggle)
-        self.lite_start_button.pack(anchor="w", pady=(0, 5))
+        bar = ttk.Frame(parent)
+        bar.pack(anchor="w", pady=(0, 5))
+        self.lite_start_button = ttk.Button(bar, text="Iniciar", command=self.toggle)
+        self.lite_start_button.pack(side="left")
+        simulation_speed_control(bar, (self.fields["velocidad_simulacion"], self.simulation_speed),
+                                 label="Actualización ×")
         front = tk.Frame(parent, background="#273a4c", padx=4, pady=5)
         front.pack(anchor="nw")
         buttons, selectors, pots, displays = (tk.Frame(front, background="#273a4c") for _ in range(4))
@@ -164,23 +172,12 @@ class ControlPanel:
         editor.grid(row=row, column=1, sticky="ew", pady=1)
         self.editors.append((editor, state))
         if self.is_address_field(key):
-            editor.bind("<FocusOut>", lambda event: self.normalize_address_field(key))
-            editor.bind("<Return>", lambda event: self.normalize_address_field(key))
+            bind_address_field(editor, variable, numeric_word=key.startswith(("d", "k")))
         return variable
 
     @staticmethod
     def is_address_field(key):
         return key.endswith(("_direccion", "_bit", "_bit1", "_bit2"))
-
-    def normalize_address_field(self, key):
-        variable = self.fields[key]
-        raw = variable.get().strip().upper()
-        if raw.startswith("M"):
-            raw = f"%{raw}"
-        elif key.startswith(("d", "k")) and raw.isascii() and raw.isdecimal():
-            raw = f"%MW{raw}"
-        if variable.get() != raw:
-            variable.set(raw)
 
     def make_pilot(self, parent, index, *, compact=False):
         width = 283 if compact else 170
@@ -429,8 +426,7 @@ class ControlPanel:
         for key, value in settings.items():
             if key in self.fields:
                 self.fields[key].set(value)
-                if self.is_address_field(key):
-                    self.normalize_address_field(key)
+        normalize_address_fields(self.fields)
 
     def reset_session(self):
         self.positions = [0, 0, 1, 1]
@@ -460,9 +456,7 @@ class ControlPanel:
             self.status.set("Espera a que termine la operación en curso.")
             return
         try:
-            for key in self.fields:
-                if self.is_address_field(key):
-                    self.normalize_address_field(key)
+            normalize_address_fields(self.fields)
             self.addresses = self.configuration(self.snapshot())
             self.target = self.endpoint() if any(self.addresses.values()) else None
         except ValueError as error:
@@ -606,4 +600,4 @@ class ControlPanel:
                 var.set("—" if value is None else str(value))
             self.pilot_states = result[len(self.display_values):]
             self.draw_pilots()
-        self.schedule(0 if self.cancel is not cancel else 300)
+        self.schedule(0 if self.cancel is not cancel else round(300 / self.simulation_speed.get()))

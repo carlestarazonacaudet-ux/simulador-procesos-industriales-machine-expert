@@ -184,6 +184,68 @@ def optional_address(name, raw, *, boolean):
     return address
 
 
+def normalize_address_field(variable):
+    raw = variable.get()
+    value = raw.strip().upper()
+    if getattr(variable, "numeric_word_address", False) and value.isascii() and value.isdecimal():
+        value = f"%MW{value}"
+    try:
+        parse_address(value)
+    except ValueError:
+        return
+    value = "%" + value.lstrip("%")
+    if value != raw:
+        variable.set(value)
+
+
+def normalize_address_fields(fields):
+    for variable in fields.values():
+        if getattr(variable, "modbus_address", False):
+            normalize_address_field(variable)
+
+
+def bind_address_field(editor, variable, *, numeric_word=False):
+    variable.modbus_address = True
+    variable.numeric_word_address = numeric_word
+    for event in ("<FocusOut>", "<Return>"):
+        editor.bind(event, lambda event: normalize_address_field(variable), add="+")
+
+
+def simulation_speed_control(parent, controls=None, *, label="Velocidad ×"):
+    value, current = controls if controls is not None else (tk.StringVar(value="1,0"), tk.DoubleVar(value=1.0))
+    ttk.Label(parent, text=label).pack(side="left", padx=(12, 4))
+    entry = ttk.Entry(parent, textvariable=value, width=5)
+    entry.pack(side="left")
+
+    def format_speed(number):
+        return f"{number:.1f}".replace(".", ",")
+
+    def read_speed(*_):
+        try:
+            speed = float(value.get().replace(",", "."))
+        except ValueError:
+            return
+        if 1 <= speed <= 20:
+            current.set(round(speed, 1))
+
+    def commit(event):
+        value.set(format_speed(current.get()))
+
+    def slide(raw):
+        formatted = format_speed(float(raw))
+        if value.get() != formatted:
+            value.set(formatted)
+        else:
+            read_speed()
+
+    if controls is None:
+        value.trace_add("write", read_speed)
+    entry.bind("<FocusOut>", commit)
+    entry.bind("<Return>", commit)
+    ttk.Scale(parent, from_=1, to=20, variable=current, command=slide, length=125).pack(side="left", padx=4)
+    return value, current
+
+
 @dataclass(frozen=True)
 class Valve:
     address: Address | None
@@ -299,6 +361,7 @@ class TankSimulator:
         selector.pack(fill="x", pady=(0, 8))
         self.start_button = ttk.Button(selector, text="Iniciar", command=self.toggle)
         self.start_button.pack(side="left")
+        self.fields["velocidad_simulacion"], self.simulation_speed = simulation_speed_control(selector)
 
         content = ttk.Frame(parent)
         content.pack(fill="both", expand=True)
@@ -363,6 +426,8 @@ class TankSimulator:
         editor = ttk.Entry(parent, textvariable=value, width=12)
         editor.grid(row=row, column=column if shared_label else 1, sticky="w", padx=4, pady=2)
         self.fields[key] = value
+        if key.endswith("_direccion") or key in ("agitador_horario", "agitador_antihorario", "volumen_mw"):
+            bind_address_field(editor, value, numeric_word=key in ("entrada_direccion", "salida_direccion", "volumen_mw"))
         self.editors.append(editor)
 
     def load(self, saved):
@@ -486,11 +551,12 @@ class TankSimulator:
         self.in_flight = True
         cancellation = self.cancel
         args = (cancellation, self.config, self.target, self.compatibility.get(), self.volume,
-                self.openings, self.sample_time, self.confirmed)
+                self.openings, self.sample_time, self.confirmed, self.simulation_speed.get())
         threading.Thread(target=self.cycle, args=args, daemon=True).start()
         self.parent.after(15, self.poll, cancellation)
 
-    def cycle(self, cancellation, config, endpoint, compatibility, volume, openings, old_time, confirmed):
+    def cycle(self, cancellation, config, endpoint, compatibility, volume, openings, old_time, confirmed,
+              simulation_speed=1.0):
         errors = (OSError, ProtocolError)
         readings = [0.0, 0.0]
         words = [None, None]
@@ -510,7 +576,7 @@ class TankSimulator:
                 failures.append(f"{name} %MW{valve.address.index}: {error}")
         now = None if failures else time.monotonic()
         if now is not None and old_time is not None:
-            volume = config.advance(volume, openings, now - old_time)
+            volume = config.advance(volume, openings, (now - old_time) * simulation_speed)
         if now is None:
             failures.insert(0, "Nivel congelado.")
         commands = [False, False, False]

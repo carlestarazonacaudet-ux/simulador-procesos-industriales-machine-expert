@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from modbus import Address, LocalMemory, ProtocolError, exchange, parse_address
-from simulation import TankSimulator, scrollable_content
+from simulation import TankSimulator, normalize_address_fields, scrollable_content
 from mixer import MixerSimulator
 from conveyor import ConveyorSimulator
 from palletizer import PalletizerSimulator
@@ -26,6 +27,7 @@ from help_view import HelpWindow
 from atv320 import ATV320Simulator
 from fanuc import FanucSimulator
 from robot_grip import RobotGripSimulator
+from updater import VERSION, RELEASES_URL, can_install, download_release, install_after_exit, latest_release
 
 DEFAULT_SCAN_MS = 1000
 MAX_SCAN_MS = 2_147_483_647
@@ -96,6 +98,8 @@ class MemoryApp:
         self.pending_manual = None
         self.pulse = None
         self.help_window = None
+        self.auto_updates = tk.BooleanVar(value=False)
+        self.update_busy = False
         self.draft_save_timer = None
         self.write_drafts = {}
         root.title("Simulador de procesos industriales para Machine expert basic -autor:  Carles Tarazona -")
@@ -128,6 +132,13 @@ class MemoryApp:
         ttk.Button(heading, text="Conexión Modbus…", command=self.open_connection).pack(side="right", padx=(0, 8))
         ttk.Button(heading, text="Cargar configuración…", command=self.import_profile).pack(side="right", padx=8)
         ttk.Button(heading, text="Ayuda", command=self.open_help).pack(side="right")
+        updates = ttk.Menubutton(heading, text=f"Versión {VERSION}")
+        menu = tk.Menu(updates, tearoff=False)
+        menu.add_command(label="Buscar actualizaciones…", command=self.check_updates)
+        menu.add_checkbutton(label="Comprobar al iniciar", variable=self.auto_updates, command=self.persist_session)
+        menu.add_command(label="Ver versiones en GitHub", command=lambda: webbrowser.open(RELEASES_URL))
+        updates.configure(menu=menu)
+        updates.pack(side="right", padx=(0, 6))
         self.memory_mode_button = tk.Button(heading, command=self.toggle_local_mode, padx=6)
         self.update_memory_mode_button()
         self.memory_mode_button.pack(side="right", padx=8)
@@ -238,7 +249,7 @@ class MemoryApp:
             if self.busy:
                 root.after(75, start_lite)
             else:
-                self.control_panel.toggle()
+                self.toggle_simulator(self.control_panel)
 
         def show_simulator(event):
             index = choice.current()
@@ -303,6 +314,8 @@ class MemoryApp:
         for field in (self.host, self.port, self.unit):
             field.trace_add("write", self.clear_indicators)
         self.load()
+        if self.auto_updates.get():
+            root.after(1000, lambda: self.check_updates(silent=True))
         self.last_session = self.session_settings(self.scan_ms)
         self.restart_scan()
 
@@ -371,6 +384,62 @@ class MemoryApp:
             self.help_window.lift()
             self.help_window.focus_set()
 
+    def run_update_task(self, action, callback, *, silent=False):
+        if self.update_busy:
+            return
+        self.update_busy = True
+        result = queue.Queue()
+
+        def worker():
+            try:
+                result.put((action(), None))
+            except Exception as error:
+                result.put((None, error))
+
+        def poll():
+            try:
+                value, error = result.get_nowait()
+            except queue.Empty:
+                self.root.after(70, poll)
+                return
+            self.update_busy = False
+            if error is not None:
+                if not silent:
+                    messagebox.showerror("Actualizaciones", str(error), parent=self.root)
+                return
+            callback(value)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(70, poll)
+
+    def check_updates(self, *, silent=False):
+        self.run_update_task(latest_release, lambda release: self.offer_update(release, silent), silent=silent)
+
+    def offer_update(self, release, silent):
+        if release is None:
+            if not silent:
+                messagebox.showinfo("Actualizaciones", f"La versión {VERSION} está al día.", parent=self.root)
+            return
+        notes = f"\n\n{release.notes[:700]}" if release.notes else ""
+        action = ("¿Descargar e instalar ahora? La aplicación se cerrará y se volverá a abrir."
+                  if can_install() else "¿Abrir la página de descarga en GitHub?")
+        if not messagebox.askyesno("Nueva versión", f"Disponible {release.tag}.{notes}\n\n{action}", parent=self.root):
+            return
+        if can_install():
+            self.run_update_task(lambda: download_release(release), lambda path: self.apply_update(path, release))
+        else:
+            webbrowser.open(RELEASES_URL)
+
+    def apply_update(self, path, release):
+        try:
+            install_after_exit(path, release)
+        except OSError as error:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+            messagebox.showerror("Actualizaciones", f"No se puede reemplazar el ejecutable. {error}", parent=self.root)
+            return
+        self.close()
+
     def load(self):
         try:
             settings, addresses = self.read_profile(self.storage)
@@ -380,6 +449,7 @@ class MemoryApp:
             self.status.set(f"No se pudieron cargar las memorias guardadas. {error}")
             return
         self.local_mode = settings.get("memoria_local") is True
+        self.auto_updates.set(settings.get("buscar_actualizaciones") is True)
         self.update_memory_mode_button()
         self.apply_profile(settings, addresses)
 
@@ -446,6 +516,7 @@ class MemoryApp:
             for name, value in self.simulation_defaults[key].items():
                 simulator.fields[name].set(value)
             simulator.load(settings[key])
+            normalize_address_fields(simulator.fields)
             simulator.reset_session()
         self.layout_rows()
         self.restart_scan()
@@ -465,6 +536,7 @@ class MemoryApp:
                 if (value := getattr(self.rows[label], attribute).get().strip())
             }
         for key, simulator in self.profiles.items():
+            normalize_address_fields(simulator.fields)
             settings[key] = {name: field.get().strip() for name, field in simulator.fields.items()}
         try:
             host, port, unit = self.parse_endpoint(self.host.get(), self.port.get(), self.unit.get())
@@ -478,6 +550,7 @@ class MemoryApp:
     def session_settings(self, interval):
         settings = self.profile_settings(self.rows, interval)
         settings["memoria_local"] = self.local_mode
+        settings["buscar_actualizaciones"] = self.auto_updates.get()
         return settings
 
     def persist_session(self):
@@ -868,6 +941,8 @@ class MemoryApp:
 
     def toggle_simulator(self, simulator):
         running = simulator.cancel is not None
+        if not running:
+            normalize_address_fields(simulator.fields)
         simulator.toggle()
         if running and simulator.cancel is None:
             self.restore_after_pause(self.connection_revision)
